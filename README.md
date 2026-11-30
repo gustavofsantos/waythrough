@@ -489,11 +489,15 @@ Waythrough exposes these MCP tools to a connected coding agent:
   explicit error. Static call hierarchies can omit dynamic calls. Use
   `list_references` when you need a broader search.
 - `get_diagnostics` — list the problems a language server finds in a
-  file. The language server must advertise pull diagnostics at its
-  handshake. One that does not fails the call with an error naming it,
-  rather than reporting a clean file. `gopls` pushes its diagnostics
-  by default and advertises no pull support, so it fails this call
-  today.
+  file. A server that advertises pull diagnostics at its handshake is
+  asked for them. Any other server, such as `clojure-lsp` or `gopls`,
+  pushes them, so the call waits until the server publishes diagnostics
+  for the file's current content. When the server names the document
+  version it checked, the call accepts only the version it just sent. A
+  server that publishes nothing for the file within 10 seconds fails the
+  call with an error naming it, rather than reporting a clean file. A
+  server that publishes in stages returns its first stage for that
+  content.
 - `restart_server` — restart one language server by name. The call
   returns only when the replacement can answer, so the next call
   does not reach a server that is still starting. Every other

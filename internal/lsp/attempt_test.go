@@ -173,7 +173,7 @@ var _ = Describe("a restart request for an attempt the server already replaced",
 })
 
 var _ = Describe("a request that reaches a server between two of its attempts", func() {
-	It("blames the restart, rather than a capability the server never withdrew", func() {
+	It("blames the restart, rather than reading the server's silence as push mode", func() {
 		proc := newAttemptTracker(config.ReadinessHandshake)
 
 		generation, spawning := proc.beginAttempt()
@@ -186,18 +186,20 @@ var _ = Describe("a request that reaches a server between two of its attempts", 
 		proc.mu.Unlock()
 		proc.markReady(generation)
 
-		Expect(proc.requirePullDiagnostics("fake")).To(Succeed())
+		pull, err := proc.diagnosticsArePulled("fake")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pull).To(BeTrue())
 
 		// A restart clears what the retired attempt advertised, and the
 		// replacement has not spoken yet.
 		_, spawning = proc.beginAttempt()
 		Expect(spawning).To(BeTrue())
 
-		err := proc.requirePullDiagnostics("fake")
-		Expect(err).To(MatchError(ContainSubstring("restart")))
-		Expect(err).NotTo(MatchError(ContainSubstring("does not support")),
-			"a server that has not spoken has not said it cannot do this, "+
-				"and an agent told otherwise would stop asking for good")
+		_, err = proc.diagnosticsArePulled("fake")
+		Expect(err).To(MatchError(ContainSubstring("restart")),
+			"a server that has not spoken has not said it only pushes, and "+
+				"waiting for its publications would wait on an attempt that "+
+				"was never told about the file")
 	})
 })
 

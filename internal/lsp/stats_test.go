@@ -87,8 +87,8 @@ var _ = Describe("Manager.Stats", func() {
 	It("counts a request refused for the caller's own reason apart from failures", func() {
 		manager, file := fakeManager(ctx, "greet()")
 		for range 8 {
-			_, err := manager.Diagnostics(ctx, "fake", file)
-			Expect(err).To(MatchError(ContainSubstring("does not support pull diagnostics")))
+			_, err := manager.CallHierarchy(ctx, "fake", file, 1, 1, lsp.CallDirectionIncoming)
+			Expect(err).To(MatchError(ContainSubstring("does not support call hierarchy")))
 		}
 		_, err := manager.Definition(ctx, "fake", file+".missing.fake", 1, 1)
 		Expect(err).To(MatchError(ContainSubstring("read file")))
