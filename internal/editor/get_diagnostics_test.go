@@ -108,21 +108,34 @@ var _ = Describe("get_diagnostics", func() {
 		})
 	})
 
-	When("the configured server never advertised pull diagnostics", func() {
-		It("says so, naming the server, instead of reporting a clean file", func() {
+	When("the configured server only pushes its diagnostics, as clojure-lsp does", func() {
+		It("returns what the server published for the file", func() {
 			writeFile(root, "main.fake", "greet()")
 
-			// No -pull-diagnostics, yet the server would answer if asked:
-			// the error must come from the missing capability, not from the
-			// answer.
-			cfg := fakeConfig("-diagnostics=" + `{"kind":"full","items":[]}`)
+			// No -pull-diagnostics, so the server can only publish. Its pull
+			// answer would be a clean file, so a call that asked anyway
+			// would come back empty.
+			cfg := fakeConfig("-publish-diagnostics=" + `[{
+				"range": {
+					"start": {"line": 0, "character": 0},
+					"end": {"line": 0, "character": 5}
+				},
+				"severity": 2,
+				"message": "unused binding"
+			}]`)
 			manager := lsp.NewManager(root, cfg.LanguageServers)
 			session := connect(ctx, manager, cfg)
 
 			result := callDiagnosticsTool(ctx, session, "main.fake")
-			Expect(result.IsError).To(BeTrue())
-			Expect(errorText(result)).To(ContainSubstring("fake"))
-			Expect(errorText(result)).To(ContainSubstring("pull diagnostics"))
+			Expect(result.IsError).To(BeFalse(), func() string { return errorText(result) })
+
+			out := decodeToolOutput[diagnosticsToolOutput](result)
+			Expect(out.Diagnostics).To(Equal([]toolDiagnostic{{
+				StartLine: 1, StartColumn: 1,
+				EndLine: 1, EndColumn: 6,
+				Severity: "warning",
+				Message:  "unused binding",
+			}}))
 		})
 	})
 })

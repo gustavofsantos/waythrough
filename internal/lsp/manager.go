@@ -78,7 +78,10 @@ type Manager struct {
 	shutdownGrace        time.Duration
 	readinessTimeout     time.Duration
 	callHierarchyTimeout time.Duration
-	demandStart          bool
+	// pushDiagnosticsTimeout bounds the wait for a push-mode server to
+	// publish a synced file's diagnostics. See awaitPushedDiagnostics.
+	pushDiagnosticsTimeout time.Duration
+	demandStart            bool
 
 	mu          sync.Mutex
 	lifetimeCtx context.Context
@@ -240,6 +243,12 @@ func WithCallHierarchyTimeout(d time.Duration) Option {
 	return func(m *Manager) { m.callHierarchyTimeout = d }
 }
 
+// WithPushDiagnosticsTimeout overrides how long Diagnostics waits, after
+// syncing a file, for a server that pushes diagnostics to publish them.
+func WithPushDiagnosticsTimeout(d time.Duration) Option {
+	return func(m *Manager) { m.pushDiagnosticsTimeout = d }
+}
+
 // WithLogger routes this Manager's lifecycle records, and the stderr of
 // every language server it starts, to logger. Both are written at debug
 // level, so a logger with no debug handler — the default — leaves a
@@ -288,6 +297,8 @@ func NewManager(root string, entries []config.LanguageServer, opts ...Option) *M
 		readinessTimeout:     defaultReadinessTimeout,
 		callHierarchyTimeout: defaultCallHierarchyTimeout,
 		servers:              make(map[string]*configuredServer, len(entries)),
+
+		pushDiagnosticsTimeout: defaultPushDiagnosticsTimeout,
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -1170,9 +1181,11 @@ func requestDirectedCall(
 // it before asking. file may be absolute, or relative to Manager's root as resolvePath allows. A
 // diagnostic belongs to the file as a whole, so this takes no position.
 //
-// Only a server that advertised pull diagnostics at its handshake is asked.
-// One that reports diagnostics by pushing them instead fails here, since
-// Waythrough keeps no record of what a server pushed.
+// A server that advertised pull diagnostics at its handshake is asked for
+// them. Any other server can only push them, as clojure-lsp and gopls do, so
+// for one of those this waits until the server publishes diagnostics for the
+// content just synced, and fails if it publishes none within
+// pushDiagnosticsTimeout rather than report a clean file it never checked.
 func (m *Manager) Diagnostics(
 	ctx context.Context, name, file string,
 ) (_ []Diagnostic, err error) {
@@ -1182,8 +1195,17 @@ func (m *Manager) Diagnostics(
 	if err != nil {
 		return nil, err
 	}
-	if err := proc.requirePullDiagnostics(name); err != nil {
+	pull, err := proc.diagnosticsArePulled(name)
+	if err != nil {
 		return nil, err
+	}
+
+	if !pull {
+		items, err := proc.awaitPushedDiagnostics(ctx, name, path, m.pushDiagnosticsTimeout)
+		if err != nil {
+			return nil, err
+		}
+		return diagnosticsFromProtocol(items), nil
 	}
 
 	result, err := proc.currentServer().Diagnostic(ctx, &protocol.DocumentDiagnosticParams{
@@ -1614,8 +1636,15 @@ func diagnosticsFromReport(
 
 	// full.RelatedDocuments holds diagnostics for other files this one
 	// affects. A caller asked about one file, so it gets one file's answer.
-	diagnostics := make([]Diagnostic, len(full.Items))
-	for i, item := range full.Items {
+	return diagnosticsFromProtocol(full.Items), nil
+}
+
+// diagnosticsFromProtocol converts protocol diagnostics, whether pulled or
+// pushed, into Diagnostics. It never returns nil, so a clean file is an
+// empty list rather than a missing one.
+func diagnosticsFromProtocol(items []protocol.Diagnostic) []Diagnostic {
+	diagnostics := make([]Diagnostic, len(items))
+	for i, item := range items {
 		source, _ := item.Source.Get()
 		diagnostics[i] = Diagnostic{
 			StartLine:   int(item.Range.Start.Line) + 1,
@@ -1628,7 +1657,7 @@ func diagnosticsFromReport(
 			Code:        codeText(item.Code),
 		}
 	}
-	return diagnostics, nil
+	return diagnostics
 }
 
 // severityName gives a severity the name a reader knows it by, rather than
@@ -1855,6 +1884,10 @@ type serverProcess struct {
 	shuttingDown     bool
 	supervised       chan struct{}
 	openFiles        map[string]openFile
+	// pushed holds what a push-mode server published for each file this
+	// attempt has synced, and stays nil for a server that pulls. See
+	// pushedDiagnostics.
+	pushed map[string]*pushedDiagnostics
 	// syncSlot holds one token while a file sync of this attempt runs. Each
 	// attempt gets its own, so a sync stuck writing to a retired process
 	// never delays the replacement. It is a channel rather than a mutex so
@@ -1900,25 +1933,22 @@ func (p *serverProcess) currentServer() protocol.Server {
 	return p.server
 }
 
-// requirePullDiagnostics reports why this server cannot be asked for a
-// file's diagnostics, and nothing when it can.
+// diagnosticsArePulled reports whether this server answers requests for a
+// file's diagnostics, rather than publishing them on its own.
 //
 // It reads the status in the same lock hold as the capability, because a
 // restart clears what the retired attempt advertised: a server between two
-// attempts has said nothing yet about what it supports. Reading that
-// silence as a refusal would tell a coding agent this server can never
-// answer for diagnostics, and an agent told that stops asking.
-func (p *serverProcess) requirePullDiagnostics(name string) error {
+// attempts has said nothing yet about what it supports, and reading that
+// silence as push mode would wait for publications from an attempt that
+// has not been told about the file.
+func (p *serverProcess) diagnosticsArePulled(name string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if p.status != StatusReady {
-		return fmt.Errorf("language server %q restarted while this call was in flight", name)
+		return false, fmt.Errorf("language server %q restarted while this call was in flight", name)
 	}
-	if p.capabilities.DiagnosticProvider == nil {
-		return refused(fmt.Errorf("language server %q does not support pull diagnostics", name))
-	}
-	return nil
+	return !p.receivesPushedDiagnostics(), nil
 }
 
 // callHierarchyAttempt captures the connection in the same lock hold that
@@ -2020,10 +2050,23 @@ func (p *serverProcess) syncFileOnAttempt(
 		return fmt.Errorf("language server restarted while syncing %s", path)
 	}
 	prev, wasOpen := p.openFiles[path]
+	next, changed := nextOpenFile(prev, wasOpen, text)
+	notesPush := changed && p.receivesPushedDiagnostics()
+	var mark pushSyncMark
+	if notesPush {
+		mark = p.notePushSync(path, next.version)
+	}
 	p.mu.Unlock()
 
 	synced, err := notifyDocument(ctx, attempt.server, path, languageID, text, prev, wasOpen)
 	if err != nil {
+		if notesPush {
+			p.mu.Lock()
+			if p.attemptIsCurrent(attempt) {
+				p.revertPushSync(path, mark)
+			}
+			p.mu.Unlock()
+		}
 		return err
 	}
 
@@ -2056,25 +2099,25 @@ func notifyDocument(
 	wasOpen bool,
 ) (openFile, error) {
 	docURI := uri.File(path)
+	next, changed := nextOpenFile(prev, wasOpen, text)
+	if !changed {
+		return prev, nil
+	}
 	if !wasOpen {
 		err := server.DidOpen(ctx, &protocol.DidOpenTextDocumentParams{
 			TextDocument: protocol.TextDocumentItem{
 				URI:        docURI,
 				LanguageID: protocol.LanguageKind(languageID),
-				Version:    1,
+				Version:    next.version,
 				Text:       text,
 			},
 		})
 		if err != nil {
 			return openFile{}, fmt.Errorf("didOpen: %w", err)
 		}
-		return openFile{content: text, version: 1}, nil
-	}
-	if prev.content == text {
-		return prev, nil
+		return next, nil
 	}
 
-	next := openFile{content: text, version: prev.version + 1}
 	err := server.DidChange(ctx, &protocol.DidChangeTextDocumentParams{
 		TextDocument: protocol.VersionedTextDocumentIdentifier{
 			TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: docURI},
@@ -2088,6 +2131,20 @@ func notifyDocument(
 		return openFile{}, fmt.Errorf("didChange: %w", err)
 	}
 	return next, nil
+}
+
+// nextOpenFile is what the server will hold once it is told about text, and
+// whether telling it takes a notification at all. syncFileOnAttempt and
+// notifyDocument both decide from it, so the version a push-mode attempt
+// expects to see published is always the version the notification carries.
+func nextOpenFile(prev openFile, wasOpen bool, text string) (openFile, bool) {
+	if !wasOpen {
+		return openFile{content: text, version: 1}, true
+	}
+	if prev.content == text {
+		return prev, false
+	}
+	return openFile{content: text, version: prev.version + 1}, true
 }
 
 // acquireSyncSlot waits for the attempt's sync slot or for ctx to end. A
@@ -2216,6 +2273,7 @@ func (p *serverProcess) beginAttempt() (int, bool) {
 	p.everSawToken = false
 	p.retiring = false
 	p.openFiles = nil
+	p.pushed = nil
 	p.syncSlot = make(chan struct{}, 1)
 	p.capabilities = protocol.ServerCapabilities{}
 	p.status = StatusStarting
@@ -2322,12 +2380,19 @@ func (p *serverProcess) handshake(ctx context.Context, root string) error {
 
 	rootURI := uri.File(root)
 	workDoneProgress := true
+	versionSupport := true
 	result, err := server.Initialize(ctx, &protocol.InitializeParams{
 		RootURI: &rootURI,
 		Capabilities: protocol.ClientCapabilities{
 			Window: &protocol.WindowClientCapabilities{WorkDoneProgress: &workDoneProgress},
 			TextDocument: &protocol.TextDocumentClientCapabilities{
 				CallHierarchy: &protocol.CallHierarchyClientCapabilities{},
+				// versionSupport lets a server say which content its
+				// published diagnostics describe, which is how Waythrough
+				// tells them from a publication about older content.
+				PublishDiagnostics: &protocol.PublishDiagnosticsClientCapabilities{
+					VersionSupport: &versionSupport,
+				},
 			},
 		},
 	})

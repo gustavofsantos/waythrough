@@ -9,8 +9,8 @@ import (
 
 // client is Waythrough's implementation of the LSP client-side callbacks: the
 // requests and notifications a language server sends to the editor. It only
-// overrides what the readiness gate needs; every other method is a no-op
-// inherited from protocol.UnimplementedClient.
+// overrides what the readiness gate and pushed diagnostics need; every other
+// method is a no-op inherited from protocol.UnimplementedClient.
 type client struct {
 	protocol.UnimplementedClient
 
@@ -20,6 +20,15 @@ type client struct {
 	// every readiness signal carries the attempt that produced it and
 	// serverProcess drops the ones that no longer apply.
 	generation int
+}
+
+// PublishDiagnostics keeps what a server that pushes diagnostics found in a
+// document, so Diagnostics can answer from it. See pushedDiagnostics.
+func (c *client) PublishDiagnostics(
+	ctx context.Context, params *protocol.PublishDiagnosticsParams,
+) error {
+	c.proc.diagnosticsPublished(c.generation, params)
+	return nil
 }
 
 // WorkDoneProgressCreate accepts a server's request to report progress on a

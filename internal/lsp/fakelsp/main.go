@@ -69,6 +69,11 @@ var (
 	callHierarchyAsync        = flag.Bool("call-hierarchy-async", false, "handle directed call requests concurrently with lifecycle requests")
 	pullDiagnostics           = flag.Bool("pull-diagnostics", false, "advertise diagnosticProvider in the initialize result, the capability a client must see before it may ask for diagnostics")
 	diagnostics               = flag.String("diagnostics", "", "raw JSON result to answer textDocument/diagnostic with, in the same spirit as -signature-help; empty means a full report holding no diagnostics, which is what a clean file gets")
+	publishDiagnostics        = flag.String("publish-diagnostics", "", "raw JSON array of diagnostics to publish with textDocument/publishDiagnostics after every didOpen and didChange, the way a server without pull support reports them; empty means publish nothing, as a server that never looks at the file would")
+	publishEchoText           = flag.Bool("publish-echo-text", false, "publish one diagnostic whose message is the document text just received, instead of -publish-diagnostics — lets a test tell an answer about the current content from one about earlier content")
+	publishVersion            = flag.Bool("publish-version", false, "include the version of the document a publication describes")
+	publishStaleFirst         = flag.Bool("publish-stale-first", false, "before each publication and its -publish-delay, publish a diagnostic whose message is \"stale\" for the version before the one just received, the way a server still finishing its look at older content would; needs -publish-version")
+	publishDelay              = flag.Duration("publish-delay", 0, "delay each publication after the notification that prompted it, so a caller that does not wait for it reads whatever was there before")
 	requestLog                = flag.String("request-log", "", "path to a file that receives the method name of every request and notification handled, one per line — lets a test assert Waythrough never sent a request at all, not merely that it disliked the answer")
 	initializeLog             = flag.String("initialize-log", "", "path to a file that receives the initialize params as JSON, one request per line — lets a test verify the workspace root observed by the server")
 	syncLog                   = flag.String("sync-log", "", "path to a file that receives one JSON line per didOpen/didChange notification, recording the method, uri, version, and full text sent — lets a test assert Waythrough actually synced current content, not just that some document is open")
@@ -159,6 +164,7 @@ func serveRequests() {
 		case "textDocument/didOpen", "textDocument/didChange":
 			openDocs[documentURI(msg.Params)] = true
 			logSyncEvent(msg.Method, msg.Params)
+			schedulePublication(msg.Params)
 		case "textDocument/definition":
 			handleDefinition(msg)
 		case "textDocument/references":
@@ -657,6 +663,67 @@ func handleDiagnostic(msg message) {
 		return
 	}
 	respond(msg.ID, *diagnostics)
+}
+
+// schedulePublication publishes diagnostics for the document a didOpen or
+// didChange just carried, after -publish-delay, if the flags ask for any.
+// It runs on its own goroutine so a delayed publication does not hold up
+// the requests that follow, as a real server's linting would not.
+func schedulePublication(params json.RawMessage) {
+	if *publishDiagnostics == "" && !*publishEchoText {
+		return
+	}
+	var v struct {
+		TextDocument struct {
+			URI     string `json:"uri"`
+			Version int32  `json:"version"`
+			Text    string `json:"text"`
+		} `json:"textDocument"`
+		ContentChanges []struct {
+			Text string `json:"text"`
+		} `json:"contentChanges"`
+	}
+	if err := json.Unmarshal(params, &v); err != nil {
+		return
+	}
+	text := v.TextDocument.Text
+	if len(v.ContentChanges) > 0 {
+		text = v.ContentChanges[0].Text
+	}
+
+	items := *publishDiagnostics
+	if *publishEchoText {
+		items = "[" + messageDiagnostic(text) + "]"
+	}
+	go func() {
+		// The stale publication goes out before the delay, so a caller that
+		// accepts it has answered before the real one can arrive.
+		if *publishStaleFirst {
+			publish(v.TextDocument.URI, v.TextDocument.Version-1, "["+messageDiagnostic("stale")+"]")
+		}
+		time.Sleep(*publishDelay)
+		publish(v.TextDocument.URI, v.TextDocument.Version, items)
+	}()
+}
+
+func messageDiagnostic(message string) string {
+	messageJSON, _ := json.Marshal(message)
+	return `{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},` +
+		`"message":` + string(messageJSON) + `}`
+}
+
+func publish(docURI string, version int32, items string) {
+	uriJSON, _ := json.Marshal(docURI)
+	versionField := ""
+	if *publishVersion {
+		versionField = fmt.Sprintf(`,"version":%d`, version)
+	}
+	writeMessage(message{
+		JSONRPC: "2.0",
+		Method:  "textDocument/publishDiagnostics",
+		Params: json.RawMessage(fmt.Sprintf(`{"uri":%s%s,"diagnostics":%s}`,
+			uriJSON, versionField, items)),
+	})
 }
 
 func canonEdit(line, column, length int, newText string) string {

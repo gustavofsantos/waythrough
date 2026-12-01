@@ -67,10 +67,10 @@ definition, then call `get_call_hierarchy` on it. Do not grep for
   edit it returns with your editing tools, then call `get_diagnostics` on the
   files you changed. Columns are a byte-offset approximation, so check edits
   on lines with non-ASCII characters before the symbol.
-- **Diagnostics.** Only a server that offers pull diagnostics answers
-  `get_diagnostics`. `gopls` does not, by default. When the call says the
-  server does not support pull diagnostics, run the project's own build or
-  checks instead.
+- **Diagnostics.** `get_diagnostics` works with servers that answer for
+  diagnostics and with servers that publish them, such as `clojure-lsp`
+  and `gopls`. When the call says the server published no diagnostics in
+  time, run the project's own build or checks instead.
 - Answers come from the files on disk. Save your edits before you ask about
   them.
 
