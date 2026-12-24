@@ -147,6 +147,9 @@ func serveRequests() {
 			return
 		}
 		logRequest(msg.Method)
+		if handleToy(msg) {
+			continue
+		}
 
 		switch msg.Method {
 		case "initialize":
@@ -168,6 +171,7 @@ func serveRequests() {
 				os.Exit(4)
 			}
 			openDocs[documentURI(msg.Params)] = true
+			toySync(msg.Params)
 			logSyncEvent(msg.Method, msg.Params)
 			schedulePublication(msg.Params)
 		case "textDocument/definition":
@@ -215,6 +219,10 @@ func handleInitialize(msg message) {
 		capabilities = append(capabilities, `"callHierarchyProvider":{}`)
 	} else if *callHierarchy {
 		capabilities = append(capabilities, `"callHierarchyProvider":true`)
+	}
+	if *toyIndex {
+		capabilities = append(capabilities, `"documentSymbolProvider":true`,
+			`"workspaceSymbolProvider":true`)
 	}
 	if *pullDiagnostics {
 		capabilities = append(capabilities, `"diagnosticProvider":`+

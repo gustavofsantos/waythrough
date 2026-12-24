@@ -39,8 +39,10 @@ func newRootCommand() *cobra.Command {
 		Use:   "waythrough",
 		Short: "Waythrough manages configured LSP servers for coding agents",
 		Long: "Waythrough answers questions about code from the project's language servers.\n\n" +
-			"Ask from a shell with def and refs, or connect an MCP client to serve. " +
+			"Ask from a shell, or connect an MCP client to serve. " +
 			"Both can share one background daemon per workspace.\n\n" +
+			"Before changing a function others depend on, run impact. In a large repository, " +
+			"run wait first: it blocks until the servers can answer.\n\n" +
 			"To set it up: init --server NAME, then doctor FILE, which starts the server for " +
 			"FILE and explains what is wrong. help config describes the file.\n\n" +
 			"Commands that print a result take --format text, json, or csv. " + formatVariable +
@@ -50,6 +52,13 @@ func newRootCommand() *cobra.Command {
 
 	root.AddCommand(newDefinitionCommand())
 	root.AddCommand(newReferencesCommand())
+	root.AddCommand(newImplementationsCommand())
+	root.AddCommand(newImpactCommand())
+	root.AddCommand(newSymbolsCommand())
+	root.AddCommand(newOutlineCommand())
+	root.AddCommand(newCallsCommand())
+	root.AddCommand(newCheckCommand())
+	root.AddCommand(newWaitCommand())
 	root.AddCommand(newRestartCommand())
 	root.AddCommand(newInitCommand())
 	root.AddCommand(newInstructionsCommand())

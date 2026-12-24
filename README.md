@@ -330,6 +330,17 @@ internal/cli/cli.go:14:6: func Execute(args []string, stdout, stderr io.Writer) 
 
 - `waythrough def FILE:LINE:SYMBOL` finds the definition.
 - `waythrough refs FILE:LINE:SYMBOL` lists every use, and the declaration.
+- `waythrough impact FILE:LINE:SYMBOL` finds
+  [everything a change can reach](#find-what-a-change-can-reach).
+- `waythrough calls FILE:LINE:SYMBOL` lists what a function calls, and with
+  `--incoming` what calls it.
+- `waythrough impls FILE:LINE:SYMBOL` lists what implements an interface, a
+  protocol, or a multimethod.
+- `waythrough symbols NAME` finds symbols by name, in any file.
+- `waythrough outline FILE` lists what a file declares.
+- `waythrough check FILE` lists a file's errors and warnings.
+- `waythrough wait [FILE]` blocks until the
+  [language servers are ready](#wait-for-a-large-project).
 - `waythrough restart SERVER` restarts a language server, for example after
   you install one that was missing.
 
@@ -347,11 +358,69 @@ that daemon. It stops 10 minutes after its last use, which `--linger`
 changes. Each checkout in use has its own daemon and its own language
 servers, so count their memory when you work in many at once.
 
-The other tools are available only through MCP.
+`rename_symbol` and `signature_help` are available only through MCP.
+
+### Find what a change can reach
+
+`impact` follows the users of a symbol, their users, and so on, up to the
+entry points, which nothing else in the project uses:
+
+```console
+$ waythrough impact src/app/money.clj:4:total
+0 total src/app/money.clj:4:7
+1 invoice src/app/billing.clj:4:7 via total at src/app/billing.clj:4:20
+2 api src/app/billing.clj:9:7 [entry] via invoice at src/app/billing.clj:9:16
+2 invoice-test test/app/billing_test.clj:2:10 [entry] [test] via invoice at test/app/billing_test.clj:2:33
+unresolved total src/app/billing.clj:6:47: (defn dyn2 [o] ((resolve (symbol "app.money" "total")) o))
+3 affected symbols, 2 of them entry points and 1 in tests; 1 unresolved mentions to read
+```
+
+It follows every use, not only calls, so a function kept in a table or passed
+as a value counts. It also follows a method through the interface or protocol
+that callers reach it by.
+
+A language server cannot see a use through a string, a configuration file, or
+a dynamic lookup. So `impact` also searches the text of the whole checkout for
+each name, and asks the server what every occurrence means. It lists those the
+server cannot explain as `unresolved`. Each is a comment, or a use that static
+analysis cannot follow, so read them. `--depth` and `--max-symbols` bound the
+work, and a note says what any limit left out.
+
+It cannot prove that a change is safe. A name built from parts at run time,
+and users in another repository, leave no trace in this one.
+
+### Wait for a large project
+
+A language server can take minutes to index a large repository. `wait` starts
+the server of each language the project uses, and blocks until every one can
+answer. Where a checkout holds several projects side by side, it starts only
+the outermost, to spare memory, and names the others on stderr:
+
+```console
+$ waythrough wait
+waiting: language server "clojure-lsp" (/work/app) is still starting
+clojure-lsp: ready, root /work/app, started in 1m26s
+```
+
+It exits 1 when a server fails, with the cause, or when `--timeout` passes,
+which is 30 minutes unless you change it. The daemon stays for an hour after
+its last use, so later commands answer at once. In a setup script or a session
+hook, run it in the background to start the index early.
+
+### Projects that a language server leaves unindexed
+
+Some servers index nothing, with no error, when they cannot run a project's
+build tool. `clojure-lsp` without the `clojure` command does this, and then
+finds only uses in files that were opened. Before a question that covers the
+project, Waythrough searches the text for the symbol's name and makes the
+server read each file that holds it. `impact` says how many files that was. A
+number that is not zero means the server's own setup needs attention: install
+the build tool, or set the server's source directories, such as
+`source-paths` in `initialization_options` for `clojure-lsp`.
 
 ## Choose an output format
 
-`def`, `refs`, `restart`, `status`, `doctor`, and `validate` take
+Every command that prints results takes
 `--format`, so that a model or a script gets the structure it reads best:
 
 | Format | Shape | Paths |
@@ -583,6 +652,17 @@ Waythrough exposes these MCP tools to a connected coding agent:
   file position.
 - `list_references` — find every place that uses a symbol, given a
   file position.
+- `analyze_impact` — find
+  [everything a change to a symbol can reach](#find-what-a-change-can-reach),
+  given a file position. Optional `depth` and `max_symbols` bound it.
+- `list_implementations` — find what implements the interface, protocol, or
+  multimethod at a file position.
+- `find_symbol` — find symbols by name, in any file. An optional `file`
+  narrows it to one language and project.
+- `list_file_symbols` — list what a file declares, and the lines each
+  declaration spans.
+- `wait_until_ready` — start the language servers the project needs, and
+  return once they can answer. An optional `file` narrows it to one server.
 - `rename_symbol` — build the list of edits that rename a symbol,
   across every file it touches. It does not write the edits to disk.
   Your agent applies them.

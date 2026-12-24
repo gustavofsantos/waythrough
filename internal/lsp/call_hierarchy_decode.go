@@ -82,6 +82,7 @@ type directedCallItem struct {
 	Kind           protocol.SymbolKind `json:"kind"`
 	Detail         *string             `json:"detail"`
 	URI            uri.URI             `json:"uri"`
+	Range          protocol.Range      `json:"range"`
 	SelectionRange protocol.Range      `json:"selectionRange"`
 }
 
@@ -91,6 +92,7 @@ func (i directedCallItem) protocolItem() protocol.CallHierarchyItem {
 		Kind:           i.Kind,
 		Detail:         i.Detail,
 		URI:            i.URI,
+		Range:          i.Range,
 		SelectionRange: i.SelectionRange,
 	}
 }

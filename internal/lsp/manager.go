@@ -913,6 +913,23 @@ func (m *Manager) Definition(
 	if err != nil {
 		return nil, fmt.Errorf("definition: %w", err)
 	}
+	locations, err := locationsFromDefinitionResult(path, result)
+	if err != nil || len(locations) > 0 {
+		return locations, err
+	}
+
+	// No answer can mean that the file that holds the definition is not
+	// indexed.
+	learned, err := proc.learnMentions(ctx, Location{File: path, Line: line, Column: column})
+	if err != nil || learned == 0 {
+		return locations, err
+	}
+	result, err = proc.currentServer().Definition(ctx, &protocol.DefinitionParams{
+		TextDocumentPositionParams: textDocumentPosition(path, line, column),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("definition: %w", err)
+	}
 	return locationsFromDefinitionResult(path, result)
 }
 
@@ -930,6 +947,11 @@ func (m *Manager) References(
 		proc.recordRequest(started, err)
 	}()
 	if err != nil {
+		return nil, err
+	}
+
+	if _, err := proc.learnMentions(ctx,
+		Location{File: path, Line: line, Column: column}); err != nil {
 		return nil, err
 	}
 
@@ -963,6 +985,11 @@ func (m *Manager) Rename(
 		proc.recordRequest(started, err)
 	}()
 	if err != nil {
+		return nil, err
+	}
+
+	if _, err := proc.learnMentions(ctx,
+		Location{File: path, Line: line, Column: column}); err != nil {
 		return nil, err
 	}
 
@@ -1036,7 +1063,8 @@ func (m *Manager) CallHierarchy(
 	}
 	proc.beginUse(path)
 	defer proc.endUse(path)
-	if err := proc.syncForCallHierarchy(ctx, path, attempt); err != nil {
+	if err := proc.syncForCallHierarchy(ctx,
+		Location{File: path, Line: line, Column: column}, attempt); err != nil {
 		return nil, err
 	}
 
@@ -1389,25 +1417,15 @@ func rootFromMarkers(
 func locationsFromDefinitionResult(
 	requestedPath string, result protocol.DefinitionResult,
 ) ([]Location, error) {
-	switch v := result.(type) {
-	case nil:
-		return nil, nil
-	case *protocol.Location:
-		if v == nil {
-			return nil, nil
-		}
-		return []Location{locationFromProtocol(*v)}, nil
-	case protocol.LocationSlice:
-		locations := make([]Location, len(v))
-		for i, loc := range v {
-			locations[i] = locationFromProtocol(loc)
-		}
-		return locations, nil
-	default:
-		return nil, fmt.Errorf(
-			"definition for %s: unsupported result shape %T (linkSupport was not advertised)",
-			requestedPath, result)
+	spans, err := spansFromResult(result)
+	if err != nil {
+		return nil, fmt.Errorf("definition for %s: %w", requestedPath, err)
 	}
+	locations := make([]Location, len(spans))
+	for index, one := range spans {
+		locations[index] = one.Location
+	}
+	return locations, nil
 }
 
 func incomingCallHierarchy(
@@ -1418,13 +1436,28 @@ func incomingCallHierarchy(
 		Calls:  make([]Call, len(incoming)),
 	}
 	for index, call := range incoming {
-		hierarchy.Calls[index] = Call{
-			Symbol:    callHierarchySymbol(call.From),
-			CallSites: locationsFromRanges(call.From.URI, call.FromRanges),
-		}
+		hierarchy.Calls[index] = incomingCall(call)
 	}
 	sortCalls(hierarchy.Calls)
 	return hierarchy
+}
+
+// incomingCall reads one caller. clojure-lsp puts the call where the
+// caller's name belongs, the caller's name where its body belongs, and gives
+// no ranges. A name outside its own body, which LSP forbids, tells that
+// answer from a valid one.
+func incomingCall(call protocol.CallHierarchyIncomingCall) Call {
+	symbol := callHierarchySymbol(call.From)
+	body := spanFromProtocol(protocol.Location{URI: call.From.URI, Range: call.From.Range})
+	if len(call.FromRanges) == 0 && !body.contains(symbol.Location) {
+		site := symbol.Location
+		symbol.Location = body.Location
+		return Call{Symbol: symbol, CallSites: []Location{site}}
+	}
+	return Call{
+		Symbol:    symbol,
+		CallSites: locationsFromRanges(call.From.URI, call.FromRanges),
+	}
 }
 
 type callHierarchyBudget struct {
@@ -1958,6 +1991,11 @@ type serverProcess struct {
 	// workspaceFiles is what this attempt's server has been told about the
 	// files on disk. See syncWorkspace.
 	workspaceFiles map[string]fileStamp
+	// indexed holds the files the current process is known to have read. See
+	// symbolIndex.learn.
+	indexed map[string]bool
+	// revision counts the times changed files were reported to a server.
+	revision int
 	// inUse counts the requests about each file that are not over yet. See
 	// beginUse.
 	inUse map[string]int
@@ -2027,15 +2065,17 @@ func (p *serverProcess) diagnosticsArePulled(name string) (bool, error) {
 // syncForCallHierarchy gives attempt the current state of the workspace and
 // then of path. The callers it is about to list are usually in other files.
 func (p *serverProcess) syncForCallHierarchy(
-	ctx context.Context, path string, attempt serverAttempt,
+	ctx context.Context, place Location, attempt serverAttempt,
 ) error {
+	path := place.File
 	if err := p.syncWorkspace(ctx, path); err != nil {
 		return err
 	}
 	if err := p.syncFileOnAttempt(ctx, path, attempt); err != nil {
 		return fmt.Errorf("sync call hierarchy file: %w", err)
 	}
-	return nil
+	_, err := indexOn(p, attempt).learnMentions(ctx, place)
+	return err
 }
 
 // callHierarchyAttempt captures the connection in the same lock hold that
@@ -2386,6 +2426,7 @@ func (p *serverProcess) beginAttempt(files map[string]fileStamp) (int, bool) {
 	p.everSawToken = false
 	p.retiring = false
 	p.openFiles = nil
+	p.indexed = nil
 	p.pushed = nil
 	p.syncSlot = make(chan struct{}, 1)
 	p.workspaceFiles = files
@@ -2502,6 +2543,7 @@ func (p *serverProcess) handshake(ctx context.Context, root string) error {
 	rootURI := uri.File(root)
 	workDoneProgress := true
 	versionSupport := true
+	hierarchicalSymbols := true
 	result, err := server.Initialize(ctx, &protocol.InitializeParams{
 		RootURI:               &rootURI,
 		InitializationOptions: initializationOptions,
@@ -2509,6 +2551,11 @@ func (p *serverProcess) handshake(ctx context.Context, root string) error {
 			Window: &protocol.WindowClientCapabilities{WorkDoneProgress: &workDoneProgress},
 			TextDocument: &protocol.TextDocumentClientCapabilities{
 				CallHierarchy: &protocol.CallHierarchyClientCapabilities{},
+				// Nested symbols carry the range of each name apart from
+				// that of its body. The older form does not.
+				DocumentSymbol: &protocol.DocumentSymbolClientCapabilities{
+					HierarchicalDocumentSymbolSupport: &hierarchicalSymbols,
+				},
 				// versionSupport lets a server say which content its
 				// published diagnostics describe, which is how Waythrough
 				// tells them from a publication about older content.

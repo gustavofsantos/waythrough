@@ -57,6 +57,11 @@ func newDefinitionCommand() *cobra.Command {
 	return newLocationsCommand("def", "get_definition", "Find where a symbol is defined")
 }
 
+func newImplementationsCommand() *cobra.Command {
+	return newLocationsCommand("impls", "list_implementations",
+		"List what implements an interface, a protocol, or a multimethod")
+}
+
 func newReferencesCommand() *cobra.Command {
 	return newLocationsCommand("refs", "list_references",
 		"List every use of a symbol, and its declaration")
@@ -241,6 +246,10 @@ type daemonCall struct {
 	tool                string
 	arguments           map[string]any
 	repeatWhileStarting bool
+	// reportsStarting makes a command say on stderr that it is waiting, and
+	// onStarting is how: it is called each time the server is not ready yet.
+	reportsStarting bool
+	onStarting      func(state string)
 }
 
 // callDaemonTool makes one call on root's shared daemon, starting the
@@ -324,6 +333,9 @@ func callUntilReady(
 		}
 		if !call.repeatWhileStarting || !strings.Contains(content.Text, lsp.StillStarting) {
 			return "", errors.New(content.Text)
+		}
+		if call.onStarting != nil {
+			call.onStarting(startingText(content.Text))
 		}
 		select {
 		case <-ctx.Done():

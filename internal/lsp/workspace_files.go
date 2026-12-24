@@ -100,7 +100,8 @@ func (p *serverProcess) endUse(path string) {
 // acting on it, as gopls does, and answer the next request from its old
 // index. So the changed files also go out as documents, and path, the file
 // the request is about, is sent again last even when it did not change,
-// which makes gopls apply everything before it.
+// which makes gopls apply everything before it. An empty path is a request
+// about no file.
 //
 // It compares stamps on every request instead of subscribing to filesystem
 // events. Events arrive late, can be dropped, and run into per-user watch
@@ -131,6 +132,13 @@ func (p *serverProcess) syncWorkspace(ctx context.Context, path string) error {
 		return nil
 	}
 
+	p.mu.Lock()
+	p.revision++
+	for _, event := range events {
+		// Whether the server reads the new content is not known yet.
+		delete(p.indexed, filePathFromURI(event.URI))
+	}
+	p.mu.Unlock()
 	err = attempt.server.DidChangeWatchedFiles(ctx,
 		&protocol.DidChangeWatchedFilesParams{Changes: events})
 	if err != nil {
@@ -147,8 +155,10 @@ func (p *serverProcess) syncWorkspace(ctx context.Context, path string) error {
 			return err
 		}
 	}
-	if err := p.resendFile(ctx, path, attempt); err != nil {
-		return err
+	if path != "" {
+		if err := p.resendFile(ctx, path, attempt); err != nil {
+			return err
+		}
 	}
 
 	// Recorded only after every notification went out, so a failed one is
