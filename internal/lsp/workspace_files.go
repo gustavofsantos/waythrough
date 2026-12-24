@@ -25,10 +25,15 @@ const maxWorkspaceEntries = 1_000_000
 // change thousands, and those the server reads from disk at its own pace.
 const maxChangedFilesOpened = 64
 
-// fileStamp identifies a file's content as far as one stat can tell.
+// fileStamp identifies a file's content as far as one stat can tell. The
+// change time catches an edit of equal length whose tool then restored the
+// modification time. Two such edits within one tick of the file system's
+// clock, with a scan between them, still look the same: only reading every
+// file on every request would tell them apart.
 type fileStamp struct {
 	sizeBytes           int64
 	modifiedNanoseconds int64
+	changedNanoseconds  int64
 }
 
 // scanBeforeStart is scanWorkspace, stopped early by a shutdown.
@@ -288,6 +293,7 @@ func (p *serverProcess) scanWorkspace(
 			}
 			files[filepath.Clean(path)] = fileStamp{
 				sizeBytes: info.Size(), modifiedNanoseconds: info.ModTime().UnixNano(),
+				changedNanoseconds: changeNanoseconds(info),
 			}
 			return nil
 		})

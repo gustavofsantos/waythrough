@@ -208,3 +208,29 @@ type deafServer struct {
 
 func (s deafServer) Shutdown(context.Context) error { <-s.release; return nil }
 func (s deafServer) Exit(context.Context) error     { return nil }
+
+// Tools such as rsync set the modification time of what they write, so an
+// edit of equal length can leave both it and the size as they were.
+func TestScanNoticesAnEditThatKeepsSizeAndModificationTime(t *testing.T) {
+	root := t.TempDir()
+	writeWorkspaceFile(t, root, "project.mod", "")
+	path := writeWorkspaceFile(t, root, "main.fake", "one")
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	proc, _ := workspaceProcess(t, root)
+	// Longer than one tick of the file system's clock.
+	time.Sleep(20 * time.Millisecond)
+	writeWorkspaceFile(t, root, "main.fake", "two")
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	current, err := proc.scanBeforeStart(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events := workspaceEvents(proc.workspaceFiles, current); len(events) != 1 {
+		t.Fatalf("got %d events, want the edit", len(events))
+	}
+}
