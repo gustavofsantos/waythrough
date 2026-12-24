@@ -46,7 +46,7 @@ start again.
 | `UnixListener.Close` removes the socket file. A daemon that gets SIGKILL leaves a stale socket file behind, and a dial to it fails. | Same prototype. |
 | **Existing race, which sharing makes worse.** `syncFileOnAttempt` reads `openFiles[path]`, releases the lock, sends the notification, and then writes the new state. Two concurrent tool calls on one file can both send `didOpen`. They can also both send `didChange` with the same version number but different text, and leave the server holding the older text. | `internal/lsp/manager.go:1649-1701` |
 | Relative tool paths resolve against `Manager.root`, which is the `serve` working directory. | `internal/lsp/manager.go:932` |
-| `env` and `initialization_options` are parsed from the configuration but never applied to a server. | Only `config.go:76-77` uses them. |
+| `env` and `initialization_options` are parsed from the configuration but never applied to a server. Both have been applied since. | Only `config.go:76-77` uses them. |
 
 ## Options considered
 

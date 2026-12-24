@@ -253,6 +253,18 @@ target to list the rest, or see
          .go: go
    ```
 
+   `initialization_options` passes settings to the server when it starts, as
+   its own documentation describes them. For example, this makes gopls read
+   files behind a build tag:
+
+   ```yaml
+       initialization_options:
+         buildFlags: ["-tags=integration"]
+   ```
+
+   A server that takes its settings only through `workspace/configuration`
+   does not see them.
+
    `root_markers` follows Neovim's priority rules. Waythrough searches every
    ancestor for the first list item before it tries the next item. A farther
    `go.work` takes priority over a nearer `go.mod` in this example.

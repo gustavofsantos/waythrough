@@ -38,6 +38,9 @@ func Validate(cfg Config) error {
 		if err := validateEnv(entry.Env); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))
 		}
+		if _, err := entry.InitializationOptionsJSON(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", id, err))
+		}
 		if !validReadiness(entry.Readiness) {
 			errs = append(errs, fmt.Errorf("%s: invalid readiness %q (want %q or %q)",
 				id, entry.Readiness, ReadinessProgress, ReadinessHandshake))

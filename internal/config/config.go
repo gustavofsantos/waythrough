@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 
@@ -75,6 +76,21 @@ type LanguageServer struct {
 	Filetypes             map[string]string `yaml:"filetypes"`
 	Env                   map[string]string `yaml:"env,omitempty"`
 	InitializationOptions map[string]any    `yaml:"initialization_options,omitempty"`
+}
+
+// InitializationOptionsJSON returns initialization_options as the JSON a
+// server receives, and nil when the entry sets none. It fails for YAML that
+// JSON cannot express, such as a mapping with a numeric key; Validate
+// reports that before any server starts.
+func (entry LanguageServer) InitializationOptionsJSON() ([]byte, error) {
+	if entry.InitializationOptions == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(entry.InitializationOptions)
+	if err != nil {
+		return nil, fmt.Errorf("initialization_options cannot be sent as JSON: %w", err)
+	}
+	return data, nil
 }
 
 // Config is the parsed content of the user configuration file.

@@ -2425,11 +2425,16 @@ func (p *serverProcess) handshake(ctx context.Context, root string) error {
 	server := p.server
 	p.mu.Unlock()
 
+	initializationOptions, err := p.entry.InitializationOptionsJSON()
+	if err != nil {
+		return err
+	}
 	rootURI := uri.File(root)
 	workDoneProgress := true
 	versionSupport := true
 	result, err := server.Initialize(ctx, &protocol.InitializeParams{
-		RootURI: &rootURI,
+		RootURI:               &rootURI,
+		InitializationOptions: initializationOptions,
 		Capabilities: protocol.ClientCapabilities{
 			Window: &protocol.WindowClientCapabilities{WorkDoneProgress: &workDoneProgress},
 			TextDocument: &protocol.TextDocumentClientCapabilities{

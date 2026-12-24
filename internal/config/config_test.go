@@ -259,3 +259,27 @@ var _ = Describe("Validate", func() {
 			"maximum length is 255"),
 	)
 })
+
+var _ = Describe("initialization_options", func() {
+	validate := func(options string) error {
+		cfg, err := config.Parse([]byte(`
+language_servers:
+  - name: fake
+    command: fake
+    filetypes: {.fake: fake}
+    initialization_options: `+options), "test")
+		Expect(err).NotTo(HaveOccurred())
+		return config.Validate(cfg)
+	}
+
+	It("accepts nested settings", func() {
+		Expect(validate(`{source-paths: [src], lint: {enabled: true, level: 2}}`)).To(Succeed())
+	})
+
+	It("rejects what JSON cannot express, and names the entry", func() {
+		Expect(validate(`{levels: {1: high}}`)).To(MatchError(And(
+			ContainSubstring(`entry "fake"`), ContainSubstring("initialization_options"))))
+		Expect(validate(`{ratio: .nan}`)).To(MatchError(
+			ContainSubstring("initialization_options")))
+	})
+})
