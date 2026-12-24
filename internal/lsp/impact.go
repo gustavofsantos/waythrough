@@ -34,6 +34,9 @@ const (
 	maxDispatchWords = 256
 )
 
+const filesChangedGap = "files changed while the analysis ran, so any part of it can be wrong; " +
+	"run it again"
+
 // Impact is what a change to one symbol can reach.
 type Impact struct {
 	// Targets are the definitions the analysis started from.
@@ -135,17 +138,11 @@ func (m *Manager) Impact(
 	if err != nil {
 		return Impact{}, err
 	}
-	// The whole checkout is searched, not just the server's root, because a
-	// name in a deployment file or another project uses the code too.
-	directory := proc.root
-	if proc.checkout != "" {
-		directory = proc.checkout
-	}
-	files, err := projectTextFiles(ctx, directory)
+	text, err := newCheckoutText(ctx, proc)
 	if err != nil {
 		return Impact{}, err
 	}
-	impact, err := analyzeImpact(ctx, searchedIndex{index, directory, files}, place, options)
+	impact, err := analyzeImpact(ctx, searchedIndex{index, text}, place, options)
 	if err != nil {
 		return Impact{}, err
 	}
@@ -154,17 +151,16 @@ func (m *Manager) Impact(
 		affected := &impact.Affected[index]
 		// Relative, so that a checkout below a directory named test does not
 		// make all of its code a test.
-		if relative, err := filepath.Rel(directory, affected.Location.File); err == nil {
+		if relative, err := filepath.Rel(text.directory, affected.Location.File); err == nil {
 			affected.Test = isTestPath(relative)
 		}
 	}
-	changed, err := index.changedSince(ctx)
+	changed, err := index.changedSince(ctx, text)
 	if err != nil {
 		return Impact{}, err
 	}
 	if changed {
-		impact.Gaps = append(impact.Gaps, "files changed while the analysis ran, so any part "+
-			"of it can be wrong; run it again")
+		impact.Gaps = append(impact.Gaps, filesChangedGap)
 	}
 	return impact, nil
 }
@@ -172,12 +168,11 @@ func (m *Manager) Impact(
 // searchedIndex adds a text search over a fixed list of files.
 type searchedIndex struct {
 	*symbolIndex
-	directory string
-	files     []string
+	text checkoutText
 }
 
 func (x searchedIndex) search(ctx context.Context, names []string) (mentionScan, error) {
-	return findMentions(ctx, x.directory, x.files, names)
+	return findMentions(ctx, x.text.directory, x.text.files, names)
 }
 
 // impactNode is a symbol whose users are looked for. Its name is what a

@@ -1,6 +1,8 @@
 package config_test
 
 import (
+	"regexp"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -8,10 +10,35 @@ import (
 )
 
 var _ = Describe("Presets", func() {
+	DescribeTable("hints about lookups by a computed name, and not about literal ones",
+		func(server, line string, hinted bool) {
+			matched := false
+			for _, preset := range config.Presets() {
+				for _, hint := range preset.Hints {
+					matched = matched || preset.Name == server &&
+						regexp.MustCompile(hint.Pattern).MatchString(line)
+				}
+			}
+			Expect(matched).To(Equal(hinted))
+		},
+		Entry(nil, "clojure-lsp", `((resolve (symbol "a" n)) x)`, true),
+		Entry(nil, "clojure-lsp", `(requiring-resolve sym)`, true),
+		Entry(nil, "clojure-lsp", `(requiring-resolve 'app.pay/total)`, false),
+		Entry(nil, "clojure-lsp", `(p/resolve promise value)`, false),
+		Entry(nil, "clojure-lsp", `(eval form)`, true),
+		Entry(nil, "gopls", `value.MethodByName(name)`, true),
+		Entry(nil, "pyright-langserver", `getattr(module, name)`, true),
+		Entry(nil, "pyright-langserver", `getattr(module, "name")`, false),
+	)
+
 	It("provides the supported common language-server presets", func() {
 		cfg := config.Config{LanguageServers: config.Presets()}
 
 		Expect(config.Validate(cfg)).To(Succeed())
+		// Hints have a test of their own.
+		for index := range cfg.LanguageServers {
+			cfg.LanguageServers[index].Hints = nil
+		}
 		Expect(cfg.LanguageServers).To(ConsistOf(
 			config.LanguageServer{
 				Name:    "clojure-lsp",

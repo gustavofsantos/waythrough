@@ -157,3 +157,24 @@ var _ = Describe("wait", func() {
 		Expect(result.stderr).To(ContainSubstring("no file in"))
 	})
 })
+
+var _ = Describe("hints", func() {
+	It("prints what to change, and fails only when told to", func() {
+		workspace := newToyWorkspace()
+		result := workspace.run(workspace.root, nil, "hints", "main.fake")
+		Expect(result.code).To(Equal(0), result.stderr)
+		Expect(result.stdout).To(BeEmpty())
+
+		Expect(os.WriteFile(filepath.Join(workspace.root, "use.fake"), nil, 0o600)).To(Succeed())
+		result = workspace.run(workspace.root, nil, "hints", "main.fake", "--fail")
+		Expect(result.code).To(Equal(1))
+		Expect(result.stdout).To(And(HavePrefix("main.fake:1:5: hidden_use: no use of round"),
+			HaveSuffix("(named at jobs.yaml:1:12: job: money/round)\n")))
+
+		for _, format := range []string{"json", "csv"} {
+			result = workspace.run(workspace.root, nil, "hints", "main.fake", "--format", format)
+			Expect(result.code).To(Equal(0), result.stderr)
+			Expect(result.stdout).To(ContainSubstring("hidden_use"))
+		}
+	})
+})

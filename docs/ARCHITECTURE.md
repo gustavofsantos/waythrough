@@ -41,8 +41,8 @@ tools and check a change.
    step registers the `get_definition`, `list_references`,
    `rename_symbol`, `signature_help`, `get_call_hierarchy`,
    `get_diagnostics`, `restart_server`, `get_status`, `analyze_impact`,
-   `find_symbol`, `list_file_symbols`, `list_implementations`, and
-   `wait_until_ready` tools, and the
+   `find_symbol`, `list_file_symbols`, `list_implementations`,
+   `get_hints`, and `wait_until_ready` tools, and the
    `ui://waythrough/status` page that goes with `get_status`.
 5. The MCP server serves tool calls until the agent's session ends.
    `internal/editor` routes each call, by the file extension in the
@@ -318,6 +318,13 @@ affected symbol. A file that cannot be searched, a server error, and an edit
 made while the analysis runs add one too, so an empty `gaps` means that every
 step finished. One request opens at most 2,000 unindexed files, and fails past
 that.
+
+`Manager.Hints` in `internal/lsp/hints.go` runs the same analysis one level
+deep, for each function declared on a changed line. One that has no user, but a
+mention in a string without spaces or in a data file, is a hidden use. It holds
+no rule about any language: those are the `hints` patterns of the
+configuration. A function whose references are not empty is skipped first. One
+request analyzes at most 500 of the others.
 
 `internal/lsp/symbol_index.go` keeps which files each server process is known
 to have indexed. References, rename, and call hierarchy use the same step 2.

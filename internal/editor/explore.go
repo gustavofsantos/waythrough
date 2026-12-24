@@ -3,6 +3,8 @@ package editor
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -39,6 +41,13 @@ func addExploreTools(server *mcp.Server, e *editor) {
 		Description: "Start the language servers this project needs, and wait until they " +
 			"can answer. Give a file to wait only for the server of that file.",
 	}, e.waitUntilReady)
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "get_hints",
+		Description: "Find new code that a language server cannot follow, such as a function " +
+			"reached only by a name in a string or a configuration file, and learn what to " +
+			"write instead. Without arguments it checks the lines not committed yet. Use it " +
+			"after writing code, before you finish.",
+	}, e.getHints)
 }
 
 type impactInput struct {
@@ -111,6 +120,29 @@ type fileSymbolsOutput struct {
 
 type readinessInput struct {
 	File string `json:"file,omitempty" jsonschema:"a file the server must answer for"`
+}
+
+type hintsInput struct {
+	Files []string `json:"files,omitempty" jsonschema:"files to check; empty means all changed"`
+	Since string   `json:"since,omitempty" jsonschema:"git revision; check only later changes"`
+}
+
+type hint struct {
+	Kind string `json:"kind"`
+	Name string `json:"name,omitempty"`
+	location
+	Message string `json:"message"`
+	Text    string `json:"text"`
+	// NamedAt is where the string or data file holds the name.
+	NamedAt   *location `json:"named_at,omitempty"`
+	NamedText string    `json:"named_text,omitempty"`
+}
+
+type hintsOutput struct {
+	Hints []hint `json:"hints"`
+	// Gaps says what was not checked. It is empty when everything was.
+	Gaps         []string `json:"gaps"`
+	FilesChecked int      `json:"files_checked"`
 }
 
 type readyServer struct {
@@ -229,13 +261,26 @@ func (e *editor) listImplementations(
 }
 
 func (e *editor) waitUntilReady(
-	ctx context.Context, _ *mcp.CallToolRequest, in readinessInput,
+	ctx context.Context, request *mcp.CallToolRequest, in readinessInput,
 ) (*mcp.CallToolResult, readinessOutput, error) {
 	name, err := e.serverForOptionalFile(in.File)
 	if err != nil {
 		return nil, readinessOutput{}, err
 	}
 	servers, skipped, err := e.manager.WaitUntilReady(ctx, name, in.File)
+	// Bounded by ctx, which ends with the call or its session, and by the
+	// server, whose start either completes or fails for good. The manager
+	// blocks for its own readiness timeout on each pass; the pause covers a
+	// server that crashed as it became ready.
+	for err != nil && strings.Contains(err.Error(), lsp.StillStarting) &&
+		!reportsWaiting(request) {
+		select {
+		case <-ctx.Done():
+			return nil, readinessOutput{}, err
+		case <-time.After(readinessRetryPause):
+		}
+		servers, skipped, err = e.manager.WaitUntilReady(ctx, name, in.File)
+	}
 	if err != nil {
 		return nil, readinessOutput{}, err
 	}
@@ -246,6 +291,45 @@ func (e *editor) waitUntilReady(
 		out.Servers[index] = readyServer{
 			Server: server.Name, Root: server.Root, Status: "ready",
 			StartupMilliseconds: server.Startup.Milliseconds(),
+		}
+	}
+	return nil, out, nil
+}
+
+// ReportWaitingMeta is the request metadata with which waythrough's own
+// command asks wait_until_ready to return while a server is still starting,
+// so that it can tell its user, and call again.
+const ReportWaitingMeta = "waythrough/report_waiting"
+
+const readinessRetryPause = 200 * time.Millisecond
+
+func reportsWaiting(request *mcp.CallToolRequest) bool {
+	return request.Params.Meta[ReportWaitingMeta] == true
+}
+
+func (e *editor) getHints(
+	ctx context.Context, _ *mcp.CallToolRequest, in hintsInput,
+) (*mcp.CallToolResult, hintsOutput, error) {
+	options := lsp.HintOptions{Files: in.Files, Since: in.Since}
+	if len(options.Files) == 0 && options.Since == "" {
+		options.Since = "HEAD"
+	}
+	found, err := e.manager.Hints(ctx, options)
+	if err != nil {
+		return nil, hintsOutput{}, err
+	}
+	out := hintsOutput{
+		Hints: make([]hint, len(found.Hints)), Gaps: append([]string{}, found.Gaps...),
+		FilesChecked: found.Files,
+	}
+	for index, one := range found.Hints {
+		out.Hints[index] = hint{
+			Kind: one.Kind, Name: one.Name, Message: one.Message, Text: one.Text,
+			location: toLocation(one.Location), NamedText: one.NamedText,
+		}
+		if one.NamedAt.File != "" {
+			namedAt := toLocation(one.NamedAt)
+			out.Hints[index].NamedAt = &namedAt
 		}
 	}
 	return nil, out, nil

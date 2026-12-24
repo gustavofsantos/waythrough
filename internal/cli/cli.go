@@ -58,6 +58,7 @@ func newRootCommand() *cobra.Command {
 	root.AddCommand(newOutlineCommand())
 	root.AddCommand(newCallsCommand())
 	root.AddCommand(newCheckCommand())
+	root.AddCommand(newHintsCommand())
 	root.AddCommand(newWaitCommand())
 	root.AddCommand(newRestartCommand())
 	root.AddCommand(newInitCommand())

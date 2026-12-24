@@ -78,6 +78,15 @@ type LanguageServer struct {
 	Filetypes             map[string]string `yaml:"filetypes"`
 	Env                   map[string]string `yaml:"env,omitempty"`
 	InitializationOptions map[string]any    `yaml:"initialization_options,omitempty"`
+	Hints                 []Hint            `yaml:"hints,omitempty"`
+}
+
+// Hint is a construct of the language that a language server cannot follow,
+// and what to write instead.
+type Hint struct {
+	// Pattern is a regular expression, matched against one line at a time.
+	Pattern string `yaml:"pattern"`
+	Message string `yaml:"message"`
 }
 
 // InitializationOptionsJSON returns initialization_options as the JSON a

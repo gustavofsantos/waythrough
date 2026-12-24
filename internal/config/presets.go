@@ -22,21 +22,22 @@ func Presets() []LanguageServer {
 				".cljs": "clojurescript",
 				".edn":  "clojure",
 			},
+			Hints: clojureHints(),
 		},
 		{
 			Name:        "gopls",
 			Command:     "gopls",
 			RootMarkers: RootMarkers{{"go.work"}, {"go.mod"}, {".git"}},
 			Filetypes:   map[string]string{".go": "go"},
+			Hints:       goHints(),
 		},
 		{
 			Name:    "typescript-language-server",
 			Command: "typescript-language-server",
 			Args:    []string{"--stdio"},
-			RootMarkers: RootMarkers{
-				{"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock"},
-				{".git"},
-			},
+			RootMarkers: RootMarkers{{
+				"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock",
+			}, {".git"}},
 			Filetypes: map[string]string{
 				".cjs": "javascript",
 				".cts": "typescript",
@@ -67,10 +68,42 @@ func Presets() []LanguageServer {
 				{"Pipfile"},
 				{".git"},
 			},
-			Filetypes: map[string]string{
-				".py":  "python",
-				".pyi": "python",
-			},
+			Filetypes: map[string]string{".py": "python", ".pyi": "python"},
+			Hints:     pythonHints(),
+		},
+	}
+}
+
+func clojureHints() []Hint {
+	return []Hint{
+		{
+			Pattern: `\((?:requiring-)?resolve\s+[^'\s]|\(ns-resolve\s`,
+			Message: "resolves a name known only at run time; resolve a literal " +
+				"'ns/name, or look the function up in a map",
+		},
+		{
+			Pattern: `\((?:intern|eval|load-string)\s`,
+			Message: "defines or runs code that no tool can read; use a function or a map",
+		},
+	}
+}
+
+func goHints() []Hint {
+	return []Hint{{
+		Pattern: `\.MethodByName\(`,
+		Message: "calls a method by a name in a string; use an interface or a map of functions",
+	}}
+}
+
+func pythonHints() []Hint {
+	return []Hint{
+		{
+			Pattern: `\bgetattr\([^,]+,\s*[^"'\s]|\b(?:globals|locals)\(\)\[`,
+			Message: "reaches code by a name known only at run time; use a dict of functions",
+		},
+		{
+			Pattern: `(?:^|[^.\w])(?:eval|exec)\(`,
+			Message: "runs code that no tool can read; use a function or a dict of functions",
 		},
 	}
 }

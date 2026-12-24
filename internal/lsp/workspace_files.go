@@ -36,6 +36,13 @@ type fileStamp struct {
 	changedNanoseconds  int64
 }
 
+func stampOf(info fs.FileInfo) fileStamp {
+	return fileStamp{
+		sizeBytes: info.Size(), modifiedNanoseconds: info.ModTime().UnixNano(),
+		changedNanoseconds: changeNanoseconds(info),
+	}
+}
+
 // scanBeforeStart is scanWorkspace, stopped early by a shutdown.
 func (p *serverProcess) scanBeforeStart(ctx context.Context) (map[string]fileStamp, error) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -301,10 +308,7 @@ func (p *serverProcess) scanWorkspace(
 			if err != nil {
 				return fmt.Errorf("stat %s: %w", path, err)
 			}
-			files[filepath.Clean(path)] = fileStamp{
-				sizeBytes: info.Size(), modifiedNanoseconds: info.ModTime().UnixNano(),
-				changedNanoseconds: changeNanoseconds(info),
-			}
+			files[filepath.Clean(path)] = stampOf(info)
 			return nil
 		})
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gustavofsantos/waythrough/internal/daemon"
+	"github.com/gustavofsantos/waythrough/internal/editor"
 	"github.com/gustavofsantos/waythrough/internal/lsp"
 )
 
@@ -317,7 +318,10 @@ func callUntilReady(
 	tool := call.tool
 	for {
 		result, err := session.CallTool(ctx,
-			&mcp.CallToolParams{Name: tool, Arguments: call.arguments})
+			&mcp.CallToolParams{
+				Meta: mcp.Meta{editor.ReportWaitingMeta: true},
+				Name: tool, Arguments: call.arguments,
+			})
 		if err != nil {
 			return "", fmt.Errorf("call %s: %w", tool, err)
 		}

@@ -66,6 +66,9 @@ const agentInstructions = instructionsStartMarker + "\n" +
 	"- Symbols by name, in any file → `find_symbol` (`query`, `file`)\n" +
 	"- What a file declares → `list_file_symbols` (`file`)\n" +
 	"- Errors and warnings in a file → `get_diagnostics` (`file`)\n" +
+	"- New code that no tool can follow → `get_hints` (`files`, `since`).\n" +
+	"  Use it after writing code; without arguments it checks what is not\n" +
+	"  committed\n" +
 	"- Block until the servers have started → `wait_until_ready` (`file`)\n" +
 	"- Answers stopped matching the code → `restart_server` (`server`)\n" +
 	"- A call failed or was slow → `get_status` (which servers run, and how\n" +

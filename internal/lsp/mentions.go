@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,50 @@ type mentionScan struct {
 	files []string
 	// unread holds the files that exist and could not be searched.
 	unread []string
+}
+
+// checkoutText is the text that a question about a server's project searches.
+// It is the whole checkout, not just the server's root, because a name in a
+// deployment file or another project uses the code too.
+type checkoutText struct {
+	directory string
+	files     []string
+	stamps    map[string]fileStamp
+}
+
+func newCheckoutText(ctx context.Context, proc *serverProcess) (checkoutText, error) {
+	text := checkoutText{directory: proc.root}
+	if proc.checkout != "" {
+		text.directory = proc.checkout
+	}
+	var err error
+	text.files, err = projectTextFiles(ctx, text.directory)
+	if err != nil {
+		return checkoutText{}, err
+	}
+	text.stamps = stampFiles(text.files)
+	return text, nil
+}
+
+// changed tells whether a file was added, removed, or edited since text was
+// listed.
+func (t checkoutText) changed(ctx context.Context) (bool, error) {
+	files, err := projectTextFiles(ctx, t.directory)
+	if err != nil {
+		return false, err
+	}
+	return !maps.Equal(t.stamps, stampFiles(files)), nil
+}
+
+// stampFiles stamps the files that exist. It makes one stat for each.
+func stampFiles(files []string) map[string]fileStamp {
+	stamps := make(map[string]fileStamp, len(files))
+	for _, file := range files {
+		if info, err := os.Lstat(file); err == nil {
+			stamps[file] = stampOf(info)
+		}
+	}
+	return stamps
 }
 
 // projectTextFiles lists the files under directory worth searching. Git

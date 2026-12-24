@@ -1,7 +1,7 @@
 ---
 name: waythrough
 description: Navigate and change code through the Waythrough MCP tools, which answer from the project's language servers instead of from text search. Use when you need to find where a symbol is defined, every place it is used, everything a change to a function can reach, who calls a function or what it calls, which argument a call takes, the edits a rename needs, or the errors in a file, in any language the user configured Waythrough for. Use it before grepping for a symbol's usages or reading files to trace one.
-allowed-tools: mcp__waythrough__get_definition, mcp__waythrough__list_references, mcp__waythrough__signature_help, mcp__waythrough__get_call_hierarchy, mcp__waythrough__rename_symbol, mcp__waythrough__get_diagnostics, mcp__waythrough__restart_server, mcp__waythrough__get_status, mcp__waythrough__analyze_impact, mcp__waythrough__list_implementations, mcp__waythrough__find_symbol, mcp__waythrough__list_file_symbols, mcp__waythrough__wait_until_ready
+allowed-tools: mcp__waythrough__get_definition, mcp__waythrough__list_references, mcp__waythrough__signature_help, mcp__waythrough__get_call_hierarchy, mcp__waythrough__rename_symbol, mcp__waythrough__get_diagnostics, mcp__waythrough__restart_server, mcp__waythrough__get_status, mcp__waythrough__analyze_impact, mcp__waythrough__list_implementations, mcp__waythrough__find_symbol, mcp__waythrough__list_file_symbols, mcp__waythrough__wait_until_ready, mcp__waythrough__get_hints
 ---
 
 # Waythrough
@@ -32,6 +32,7 @@ waythrough impls path/to/file.go:14:Name   # what implements it
 waythrough symbols Name                    # symbols by name, in any file
 waythrough outline path/to/file.go         # what the file declares
 waythrough check path/to/file.go           # its errors and warnings
+waythrough hints                           # new code that no tool can follow
 waythrough wait                            # block until the servers can answer
 ```
 
@@ -68,6 +69,7 @@ project's dependencies, still starts, and then its answers are incomplete.
 | Where is the symbol with this name? | `find_symbol` | none: takes `query`, and an optional `file` |
 | What does this file declare? | `list_file_symbols` | none: takes only `file` |
 | What is wrong in this file? | `get_diagnostics` | none: takes only `file` |
+| Can the next reader follow the code I wrote? | `get_hints` | none: takes optional `files` and `since` |
 | Are the servers ready? | `wait_until_ready` | none: takes an optional `file` |
 | Did a call fail or answer slowly? | `get_status` | none: takes no arguments |
 | Do the answers no longer match the code? | `restart_server` | none: takes only `server` |
@@ -106,6 +108,12 @@ once to find its definition, then call `get_call_hierarchy` on it. Do not grep f
 
   A name built from parts at run time, and users in another repository, leave
   no trace. Say so when the change is critical, rather than that it is safe.
+- **Hints.** After you write code, call `get_hints` and fix what it reports. A
+  link that exists only at run time, such as a function found by a name in a
+  string, is one that no later session can find by asking. Prefer a direct
+  reference, a literal qualified symbol, or a table in code from names to
+  functions. Put `waythrough:allow` in a comment on the line only when the
+  dynamic link has to stay, and say why there.
 - **References.** `list_references` includes the declaration. It finds the
   uses the language server can resolve, and nothing that only shares the
   name. It does not see dynamic uses, which `analyze_impact` lists.

@@ -49,6 +49,9 @@ These do not:
 - Symbols by name, in any file → `find_symbol` (`query`, `file`)
 - What a file declares → `list_file_symbols` (`file`)
 - Errors and warnings in a file → `get_diagnostics` (`file`)
+- New code that no tool can follow → `get_hints` (`files`, `since`).
+  Use it after writing code; without arguments it checks what is not
+  committed
 - Block until the servers have started → `wait_until_ready` (`file`)
 - Answers stopped matching the code → `restart_server` (`server`)
 - A call failed or was slow → `get_status` (which servers run, and how

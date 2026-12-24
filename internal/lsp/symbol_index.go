@@ -360,7 +360,11 @@ func (x *symbolIndex) resend(ctx context.Context, file string) error {
 // server is told of a change whenever any session asks it something, so the
 // answers of one analysis can then be about different states of the code. It
 // fails when the server restarted, because then they came from two processes.
-func (x *symbolIndex) changedSince(ctx context.Context) (bool, error) {
+func (x *symbolIndex) changedSince(ctx context.Context, text checkoutText) (bool, error) {
+	textChanged, err := text.changed(ctx)
+	if err != nil {
+		return false, err
+	}
 	current, err := x.proc.scanWorkspace(ctx, maxWorkspaceEntries)
 	if err != nil {
 		return false, err
@@ -371,7 +375,7 @@ func (x *symbolIndex) changedSince(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf(
 			"language server %q restarted during the analysis", x.proc.entry.Name)
 	}
-	return x.proc.revision != x.revision ||
+	return textChanged || x.proc.revision != x.revision ||
 		len(workspaceEvents(x.proc.workspaceFiles, current)) > 0, nil
 }
 

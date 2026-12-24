@@ -38,6 +38,8 @@ type projectQuery struct {
 	call func(ctx context.Context, args []string, directory string) (daemonCall, string, error)
 	// view reads the tool's JSON answer.
 	view func(answer json.RawMessage, directory string) (queryView, error)
+	// verdict turns an answer that was printed into a failure, and may be nil.
+	verdict func(answer json.RawMessage) error
 }
 
 func (q projectQuery) command() *cobra.Command {
@@ -93,15 +95,26 @@ func (q projectQuery) run(
 	if err := callDaemonTool(ctx, root, options, call, &answer); err != nil {
 		return err
 	}
-	if options.format == formatJSON {
+	if err := q.print(stdout, stderr, answer, directory, options.format); err != nil {
+		return err
+	}
+	if q.verdict == nil {
+		return nil
+	}
+	return q.verdict(answer)
+}
+
+func (q projectQuery) print(
+	stdout, stderr io.Writer, answer json.RawMessage, directory string, format outputFormat,
+) error {
+	if format == formatJSON {
 		return writeJSON(stdout, answer)
 	}
-
 	view, err := q.view(answer, directory)
 	if err != nil {
 		return err
 	}
-	if options.format == formatCSV {
+	if format == formatCSV {
 		err = writeCSV(stdout, view.header, view.rows)
 	} else if _, writeErr := io.WriteString(stdout, view.text); writeErr != nil {
 		err = fmt.Errorf("write results: %w", writeErr)

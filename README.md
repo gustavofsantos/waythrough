@@ -339,6 +339,8 @@ internal/cli/cli.go:14:6: func Execute(args []string, stdout, stderr io.Writer) 
 - `waythrough symbols NAME` finds symbols by name, in any file.
 - `waythrough outline FILE` lists what a file declares.
 - `waythrough check FILE` lists a file's errors and warnings.
+- `waythrough hints` finds
+  [new code that no tool can follow](#keep-new-code-easy-to-follow).
 - `waythrough wait [FILE]` blocks until the
   [language servers are ready](#wait-for-a-large-project).
 - `waythrough restart SERVER` restarts a language server, for example after
@@ -388,6 +390,41 @@ work, and a note says what any limit left out.
 
 It cannot prove that a change is safe. A name built from parts at run time,
 and users in another repository, leave no trace in this one.
+
+### Keep new code easy to follow
+
+`impact` can only follow links that the code states. When a model writes all
+of the code, each link that exists only at run time is one it cannot find in
+its next session. `hints` finds such links in new code, and says what to write
+instead:
+
+```console
+$ waythrough hints
+src/app/pay.clj:5:7: hidden_use: no use of nightly can be seen, but its name stands in a string or a data file; if that runs it, refer to it from code, directly or in a table from names to functions (named at jobs.yaml:2:16: night: app.pay/nightly)
+src/app/pay.clj:6:24: pattern: resolves a name known only at run time; resolve a literal 'ns/name, or look the function up in a map
+2 hints in 1 files checked
+```
+
+- `hidden_use` comes from the language server, for any language: nothing uses
+  the function, but a string or a data file holds its name.
+- `pattern` comes from `hints` in the configuration, a list of regular
+  expressions with a message for each. `waythrough init` writes a few for
+  Clojure, Go, and Python. For a file you wrote earlier, add them by hand. Add
+  your project's own there too.
+
+Without arguments, `hints` checks only the lines that are not committed, so
+code that is already there stays as it is. `waythrough hints FILE` checks a
+whole file. To hold a pull request to it, run this in CI, which needs a clone
+deep enough to hold the point where the branch began:
+
+```sh
+waythrough hints --since origin/main --fail
+```
+
+Where the code is as it should be, put `waythrough:allow` in a comment on the
+line. A function that nothing uses and nothing names gives no hint, since it
+can be an entry point. A new line in a data file that names an existing
+function gives none either.
 
 ### Wait for a large project
 
@@ -661,6 +698,9 @@ Waythrough exposes these MCP tools to a connected coding agent:
   narrows it to one language and project.
 - `list_file_symbols` — list what a file declares, and the lines each
   declaration spans.
+- `get_hints` — find [new code that no tool can follow](#keep-new-code-easy-to-follow),
+  and what to write instead. Optional `files` and `since` choose what to check.
+  Without either, it checks the lines that are not committed.
 - `wait_until_ready` — start the language servers the project needs, and
   return once they can answer. An optional `file` narrows it to one server.
 - `rename_symbol` — build the list of edits that rename a symbol,
