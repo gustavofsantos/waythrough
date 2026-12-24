@@ -53,7 +53,7 @@ func TestInitRejectsAnEmptyPresetSelection(t *testing.T) {
 
 func TestInitLeavesNoFileAfterAnEmptySelection(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".waythrough.yaml")
-	if err := runInit(path, strings.NewReader("\n"), &bytes.Buffer{}); err == nil {
+	if err := runInit(path, nil, strings.NewReader("\n"), &bytes.Buffer{}); err == nil {
 		t.Fatal("empty selection succeeded, want an error")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -63,7 +63,7 @@ func TestInitLeavesNoFileAfterAnEmptySelection(t *testing.T) {
 
 func TestInitWritesTheUserConfigWithPrivatePermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".waythrough.yaml")
-	if err := runInit(path, strings.NewReader("1\n"), &bytes.Buffer{}); err != nil {
+	if err := runInit(path, nil, strings.NewReader("1\n"), &bytes.Buffer{}); err != nil {
 		t.Fatalf("run init: %v", err)
 	}
 

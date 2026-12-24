@@ -75,8 +75,9 @@ repository-owned file.
 
 ## Status
 
-This project is in early setup. It has eight MCP tools. Tests run
-them against a test language server, not against a real one yet.
+This project is in early setup. It has eight MCP tools, and commands for
+the two most used. Automated tests run against a test language server, not
+against a real one yet.
 
 ## Install
 
@@ -126,6 +127,23 @@ mise use -g go:github.com/gustavofsantos/waythrough/cmd/waythrough
 A binary from the `go` backend reports its version as `dev`, because
 `go install` does not apply the version flag that the release build
 sets. Prefer the `github` backend when the version matters.
+
+### Release archive
+
+Where you can only download files, such as a cloud development
+environment, take the binary from the GitHub release. It is one static
+file, so it needs no package manager, no Go toolchain, and no root:
+
+```sh
+version=0.1.2
+archive=waythrough_${version}_linux_amd64.tar.gz # or linux_arm64
+release=https://github.com/gustavofsantos/waythrough/releases/download/v${version}
+curl -fsSLO "$release/$archive"
+curl -fsSLO "$release/checksums.txt"
+sha256sum --check --ignore-missing checksums.txt
+mkdir -p "$HOME/.local/bin"
+tar -xzf "$archive" -C "$HOME/.local/bin" waythrough
+```
 
 ### From source
 
@@ -285,6 +303,55 @@ target to list the rest, or see
 
    `waythrough validate` checks the same `~/.waythrough.yaml` file that
    `serve` reads. Empty files and unknown configuration fields are rejected.
+
+## Ask from the command line
+
+An agent with a shell needs no MCP connection to ask where a symbol is
+defined or used:
+
+```console
+$ waythrough refs internal/cli/cli.go:14:Execute
+cmd/waythrough/main.go:11:14: os.Exit(cli.Execute(os.Args[1:], os.Stdout, os.Stderr))
+internal/cli/cli.go:14:6: func Execute(args []string, stdout, stderr io.Writer) int {
+```
+
+- `waythrough def FILE:LINE:SYMBOL` finds the definition.
+- `waythrough refs FILE:LINE:SYMBOL` lists every use, and the declaration.
+- `waythrough restart SERVER` restarts a language server, for example after
+  you install one that was missing.
+
+Text search gives the file and the line, and the symbol's name spares
+counting columns. When the name appears more than once on the line, the
+command lists the columns to choose from, and `FILE:LINE:COLUMN` works too.
+Results are sorted. Notes and errors go to stderr. The exit status is 0 when
+the server answered, even with no results, and 1 on an error. `--json`
+prints one object with absolute paths, and `--limit` sets how many results
+to print.
+
+The first command in a git checkout starts the same daemon that
+[`serve --shared`](#share-language-servers-across-sessions) uses, and waits
+for the index, up to `--timeout`. Every directory of the checkout reaches
+that daemon. It stops 10 minutes after its last use, which `--linger`
+changes. Each checkout in use has its own daemon and its own language
+servers, so count their memory when you work in many at once.
+
+The other tools are available only through MCP.
+
+## Set up a cloud or managed environment
+
+- **Install** the [release archive](#release-archive) from a setup script.
+  Install language servers the same way.
+- **Configure** without a prompt: `waythrough init --server gopls,clojure-lsp`.
+  Or keep one reviewed file for a team, and set `WAYTHROUGH_CONFIG` to its
+  absolute path. Every command, and `serve`, then reads that file in place of
+  `~/.waythrough.yaml`. The file names commands to run, so point the variable
+  only at a file you trust. Waythrough never picks up a file from a
+  repository on its own.
+- **Check** the result with `waythrough validate`.
+
+Waythrough itself makes no network requests. A language server may, for
+example to download dependencies, and it inherits the environment of the
+command that started it, proxy variables included.
 
 ## Claude Code plugin
 
@@ -525,6 +592,15 @@ Waythrough exposes these MCP tools to a connected coding agent:
   every 5 seconds. Automatic refresh stops after 10 minutes, and
   pauses while the page is hidden. The page loads nothing from the
   network. A host without MCP Apps shows the report as data.
+
+Before each request, Waythrough compares the project's files with what the
+language server last saw, and reports every change. So an answer reflects an
+edit to any file, not only to the file you ask about. It looks at files with
+a configured extension and at root markers, and skips `node_modules` and
+directories whose name starts with a dot. A project of more than one million
+files and directories fails with an error. After a change to more than 64
+files at once, such as a branch switch, some servers need a moment to catch
+up.
 
 File-based tools accept regular source files up to 16 MiB. Waythrough rejects
 larger files and non-regular paths before it sends content to a language server.

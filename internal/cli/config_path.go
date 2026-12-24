@@ -11,7 +11,23 @@ import (
 
 const userConfigFilename = ".waythrough.yaml"
 
+// configPathVariable names a configuration file to read in place of the one
+// in the home directory. It is an environment variable rather than a flag so
+// that a cloud image or a setup script sets it once for every command, and
+// so that a shared daemon inherits it from the session that starts it.
+const configPathVariable = "WAYTHROUGH_CONFIG"
+
+// userConfigPath returns the configuration file every command uses.
+//
+// The variable must hold an absolute path. A relative one would name a
+// different file in each directory an agent runs a command from.
 func userConfigPath() (string, error) {
+	if path := os.Getenv(configPathVariable); path != "" {
+		if !filepath.IsAbs(path) {
+			return "", fmt.Errorf("%s must be an absolute path, got %q", configPathVariable, path)
+		}
+		return filepath.Clean(path), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve user config home: %w", err)
@@ -45,7 +61,8 @@ func readUserConfig() (userConfig, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return userConfig{path: path}, fmt.Errorf(
-				"user configuration %s is missing; run waythrough init: %w", path, err)
+				"user configuration %s is missing; run waythrough init, "+
+					"or set %s to an existing file: %w", path, configPathVariable, err)
 		}
 		return userConfig{path: path}, fmt.Errorf("read %s: %w", path, err)
 	}

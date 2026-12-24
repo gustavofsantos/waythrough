@@ -36,11 +36,17 @@ func ExecuteWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 
 func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
-		Use:     "waythrough",
-		Short:   "Waythrough manages configured LSP servers for coding agents",
+		Use:   "waythrough",
+		Short: "Waythrough manages configured LSP servers for coding agents",
+		Long: "Waythrough answers questions about code from the project's language servers.\n\n" +
+			"Ask from a shell with def and refs, or connect an MCP client to serve. " +
+			"Both can share one background daemon per workspace.",
 		Version: version,
 	}
 
+	root.AddCommand(newDefinitionCommand())
+	root.AddCommand(newReferencesCommand())
+	root.AddCommand(newRestartCommand())
 	root.AddCommand(newInitCommand())
 	root.AddCommand(newInstructionsCommand())
 	root.AddCommand(newValidateCommand())

@@ -45,16 +45,8 @@ func runSharedServe(
 	if err := checkEagerNames(options.eager); err != nil {
 		return err
 	}
-	runtimeDir, err := daemon.RuntimeDir()
-	if err != nil {
-		return err
-	}
-
 	deadline := time.Now().Add(daemon.AttachTimeout)
-	startFor := func(key string, paths daemon.Paths) daemon.StartFunc {
-		return daemonStarter(root, key, paths, options)
-	}
-	session, err := attachToWorkspace(root, runtimeDir, deadline, logger, startFor)
+	session, err := attachOrStart(root, deadline, logger, options)
 	if err != nil {
 		return err
 	}
@@ -72,6 +64,21 @@ func runSharedServe(
 		return fmt.Errorf("shared session: %w", err)
 	}
 	return nil
+}
+
+// attachOrStart attaches to root's daemon, starting one with options when
+// none runs.
+func attachOrStart(
+	root string, deadline time.Time, logger *slog.Logger, options sharedOptions,
+) (daemon.Session, error) {
+	runtimeDir, err := daemon.RuntimeDir()
+	if err != nil {
+		return daemon.Session{}, err
+	}
+	startFor := func(key string, paths daemon.Paths) daemon.StartFunc {
+		return daemonStarter(root, key, paths, options)
+	}
+	return attachToWorkspace(root, runtimeDir, deadline, logger, startFor)
 }
 
 // attachToWorkspace attaches with the key the configuration names now.
