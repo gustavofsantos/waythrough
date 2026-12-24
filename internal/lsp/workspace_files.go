@@ -31,19 +31,59 @@ type fileStamp struct {
 	modifiedNanoseconds int64
 }
 
-// recordWorkspace notes the files on disk before attempt generation's
-// server starts.
-func (p *serverProcess) recordWorkspace(ctx context.Context, generation int) error {
-	files, err := p.scanWorkspace(ctx, maxWorkspaceEntries)
-	if err != nil {
-		return err
+// scanBeforeStart is scanWorkspace, stopped early by a shutdown.
+func (p *serverProcess) scanBeforeStart(ctx context.Context) (map[string]fileStamp, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-p.stoppingCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return p.scanWorkspace(ctx, maxWorkspaceEntries)
+}
+
+// startScanned starts attempt generation's process, unless the scan before
+// it failed.
+func (p *serverProcess) startScanned(ctx context.Context, generation int, scanErr error) error {
+	if scanErr != nil {
+		return scanErr
+	}
+	return p.startProcess(ctx, generation)
+}
+
+// beginUse marks path as the subject of a request until endUse. Another
+// request must not close the document meanwhile: this one could reach the
+// server between the close and the reopening.
+//
+// It must come before the request takes the sync slot, so that whoever
+// holds the slot sees every request that may have synced path already.
+func (p *serverProcess) beginUse(path string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.inUse == nil {
+		p.inUse = make(map[string]int)
+	}
+	p.inUse[path]++
+}
+
+// endUse ends a beginUse. A nil p or an empty path is a request that failed
+// before it began one.
+func (p *serverProcess) endUse(path string) {
+	if p == nil || path == "" {
+		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.generation == generation {
-		p.workspaceFiles = files
+	p.inUse[path]--
+	if p.inUse[path] < 0 {
+		panic("lsp: endUse without beginUse for " + path)
 	}
-	return nil
+	if p.inUse[path] == 0 {
+		delete(p.inUse, path)
+	}
 }
 
 // syncWorkspace tells the server which files changed on disk since it was
@@ -139,7 +179,8 @@ func (p *serverProcess) resendFile(
 //
 // A document that was open is closed and opened again rather than changed.
 // clojure-lsp applies an opened document at once, but puts off a change and
-// waits for it only in requests about that same document.
+// waits for it only in requests about that same document. Those are also
+// the requests a close would disturb, so a document in use is changed.
 //
 // The caller holds the attempt's sync slot.
 // The caller holds the attempt's sync slot.
@@ -149,10 +190,17 @@ func (p *serverProcess) sendChangedFile(
 	p.mu.Lock()
 	file, isOpen := p.openFiles[path]
 	isOpen = isOpen && !file.closed
+	isUsed := p.inUse[path] > 0
 	p.mu.Unlock()
 	// A root marker without a configured extension, such as go.mod, has no
 	// language to open it as.
 	_, hasLanguage := p.entry.Filetypes[filepath.Ext(path)]
+	if isOpen && isUsed {
+		if err := p.syncFileHoldingSlot(ctx, path, attempt); err == nil || ctx.Err() != nil {
+			return err
+		}
+		// It can no longer be read, so closing it is all that is left.
+	}
 	if isOpen {
 		if err := p.closeFile(ctx, path, attempt); err != nil {
 			return err
@@ -161,14 +209,13 @@ func (p *serverProcess) sendChangedFile(
 	if !mayOpen || !hasLanguage {
 		return nil
 	}
-	if _, err := readSourceFile(ctx, path); err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("refresh %s: %w", path, err)
-		}
+	err := p.syncFileHoldingSlot(ctx, path, attempt)
+	var unreadable refusedError
+	if errors.As(err, &unreadable) && ctx.Err() == nil {
 		// Deleted, or too large to send: the server has only its event.
 		return nil
 	}
-	return p.syncFileHoldingSlot(ctx, path, attempt)
+	return err
 }
 
 // closeFile closes an open document.
@@ -233,7 +280,7 @@ func (p *serverProcess) scanWorkspace(
 				return nil
 			}
 			info, err := entry.Info()
-			if errors.Is(err, fs.ErrNotExist) {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 				return nil
 			}
 			if err != nil {

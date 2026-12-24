@@ -47,6 +47,12 @@ func Validate(cfg Config) error {
 		}
 
 		for ext := range entry.Filetypes {
+			if filepath.Ext(ext) != ext {
+				errs = append(errs, fmt.Errorf("%s: filetype %q matches no file: "+
+					"use the last extension with its dot, such as %q",
+					id, ext, suggestedExtension(ext)))
+				continue
+			}
 			if other, claimed := owner[ext]; claimed {
 				errs = append(errs, fmt.Errorf(
 					"%s: filetype %q is already claimed by %s", id, ext, other))
@@ -123,6 +129,14 @@ func validateEnv(env map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// suggestedExtension is the extension a file named like ext would have.
+func suggestedExtension(ext string) string {
+	if suffix := filepath.Ext(ext); suffix != "" && suffix != "." {
+		return suffix
+	}
+	return "." + strings.TrimSuffix(ext, ".")
 }
 
 func entryID(entry LanguageServer, index int) string {

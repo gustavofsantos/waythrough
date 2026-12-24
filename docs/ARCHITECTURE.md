@@ -10,7 +10,7 @@ tools and check a change.
 | Path | Content |
 | --- | --- |
 | `cmd/waythrough/` | The `main` package. It only calls `cli.Execute`. |
-| `internal/cli/` | The `waythrough` command-line interface: the query commands `def` and `refs`, `restart`, `init`, `instructions`, `validate`, `serve`, `status`, and the hidden `daemon` that `serve --shared` starts. |
+| `internal/cli/` | The `waythrough` command-line interface: the query commands `def` and `refs`, `restart`, `init`, `doctor`, `instructions`, `validate`, `serve`, `status`, and the hidden `daemon` that `serve --shared` starts. |
 | `internal/config/` | The user configuration schema, loader, validator, and init-only language-server presets. |
 | `internal/lsp/` | Process lifecycle for each configured language server, and the LSP client that talks to it. |
 | `internal/lsp/fakelsp/` | A small language server built only for `internal/lsp` tests. |

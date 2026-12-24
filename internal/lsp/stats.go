@@ -18,7 +18,7 @@ const (
 	recentRequestsMax = 64
 	// lastErrorBytesMax bounds the one error message an instance keeps. A
 	// language server chooses the length of its own error replies.
-	lastErrorBytesMax = 256
+	lastErrorBytesMax = 1024
 	// healthSampleMin is how many recent requests the failure share needs
 	// before it may call an instance degraded, so that one failed call out
 	// of one does not.
@@ -91,6 +91,11 @@ type InstanceStats struct {
 	// RestartsRequested counts the exits a restart asked for.
 	RestartsRequested uint64       `json:"restarts_requested"`
 	Requests          RequestStats `json:"requests"`
+	// Messages are the first warnings and errors the current process asked
+	// to show its user, such as a setting it rejects.
+	Messages []string `json:"messages,omitempty"`
+	// LastFailure is why the latest process that ended on its own did so.
+	LastFailure string `json:"last_failure,omitempty"`
 }
 
 // RequestStats describes the tool requests one instance has served. A
@@ -348,6 +353,8 @@ func (m *Manager) instanceStats(proc *serverProcess, now time.Time) InstanceStat
 		stats.StartupMilliseconds = proc.readyAt.Sub(proc.attemptStartedAt).Milliseconds()
 	}
 	stats.OpenDocuments = openDocumentCount(proc.openFiles)
+	stats.Messages = slices.Clone(proc.messages)
+	stats.LastFailure = proc.lastFailure
 	proc.mu.Unlock()
 
 	stats.Status = status.String()

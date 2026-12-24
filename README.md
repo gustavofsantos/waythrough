@@ -313,7 +313,8 @@ target to list the rest, or see
    restarts the entry at every root. A restart before any file request
    starts the server for the workspace root.
 
-   `waythrough validate` checks the same `~/.waythrough.yaml` file that
+   `waythrough doctor FILE` starts the server for a file and explains what is
+   wrong. `waythrough validate` only checks the same `~/.waythrough.yaml` file that
    `serve` reads. Empty files and unknown configuration fields are rejected.
 
 ## Ask from the command line
@@ -359,7 +360,13 @@ The other tools are available only through MCP.
   `~/.waythrough.yaml`. The file names commands to run, so point the variable
   only at a file you trust. Waythrough never picks up a file from a
   repository on its own.
-- **Check** the result with `waythrough validate`.
+- **Test** it with `waythrough doctor path/to/file.go`. It starts the server
+  for that file and shows its root, its warnings, and, when it fails, the
+  cause: the field at fault, a missing command, or the server's own last
+  output. It exits 1 on a failure, so a setup script can stop there.
+
+An agent can do all of this alone: `waythrough help config` describes every
+field of the file, with an example, and what to do about each kind of error.
 
 Waythrough itself makes no network requests. A language server may, for
 example to download dependencies, and it inherits the environment of the

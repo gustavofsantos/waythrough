@@ -49,4 +49,7 @@ These do not:
 
 Search for a name when you need one; resolve it with these. A file type
 with no configured language server has no answers here.
+
+To set up or repair the configuration, run `waythrough help config`, then
+`waythrough doctor FILE`, which starts the server and explains its errors.
 <!-- waythrough:end -->

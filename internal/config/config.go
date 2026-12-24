@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -98,6 +100,17 @@ type Config struct {
 	LanguageServers []LanguageServer `yaml:"language_servers"`
 }
 
+// EntryFields lists the fields of a language_servers entry, as YAML names
+// them.
+func EntryFields() []string {
+	entry := reflect.TypeFor[LanguageServer]()
+	fields := make([]string, entry.NumField())
+	for index := range fields {
+		fields[index], _, _ = strings.Cut(entry.Field(index).Tag.Get("yaml"), ",")
+	}
+	return fields
+}
+
 // Load reads and parses the configuration file at path.
 func Load(path string) (Config, error) {
 	data, err := os.ReadFile(path)
@@ -115,6 +128,10 @@ func Parse(data []byte, source string) (Config, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil {
+		if strings.Contains(err.Error(), "not found in type") {
+			return Config{}, fmt.Errorf("parse %s: %w\n  valid fields of an entry in "+
+				"language_servers: %s", source, err, strings.Join(EntryFields(), ", "))
+		}
 		return Config{}, fmt.Errorf("parse %s: %w", source, err)
 	}
 	return cfg, nil

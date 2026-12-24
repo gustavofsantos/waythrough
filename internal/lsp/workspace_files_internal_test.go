@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.lsp.dev/protocol"
 
@@ -51,9 +52,11 @@ func workspaceProcess(t *testing.T, root string) (*serverProcess, *recordingSync
 	proc := readyProcessFor(server)
 	proc.root = root
 	proc.entry.RootMarkers = config.RootMarkers{{"project.mod"}}
-	if err := proc.recordWorkspace(context.Background(), 1); err != nil {
+	files, err := proc.scanBeforeStart(context.Background())
+	if err != nil {
 		t.Fatal(err)
 	}
+	proc.workspaceFiles = files
 	return proc, server
 }
 
@@ -149,3 +152,59 @@ func TestSyncWorkspaceOpensNoFileInALargeChange(t *testing.T) {
 		t.Fatalf("last notification = %q, want the file in question", last)
 	}
 }
+
+// Closing a document under a request that is still running would leave that
+// request asking about a file the server no longer holds.
+func TestSyncWorkspaceKeepsADocumentInUseOpen(t *testing.T) {
+	root := t.TempDir()
+	writeWorkspaceFile(t, root, "project.mod", "")
+	asked := writeWorkspaceFile(t, root, "asked.fake", "asked")
+	used := writeWorkspaceFile(t, root, "used.fake", "one")
+	proc, server := workspaceProcess(t, root)
+	if err := proc.syncFile(context.Background(), used); err != nil {
+		t.Fatal(err)
+	}
+	proc.beginUse(used)
+	writeWorkspaceFile(t, root, "used.fake", "changed")
+	if err := proc.syncWorkspace(context.Background(), asked); err != nil {
+		t.Fatal(err)
+	}
+	proc.endUse(used)
+
+	want := []string{
+		"didOpen v1 one", "watched 2 used.fake", "didChange v2 changed", "didOpen v1 asked",
+	}
+	if !slices.Equal(server.notifications, want) {
+		t.Fatalf("got notifications\n%q\nwant\n%q", server.notifications, want)
+	}
+	if len(proc.inUse) != 0 {
+		t.Fatalf("files still in use: %v", proc.inUse)
+	}
+}
+
+// A server that stopped reading blocks the write of its own shutdown
+// request, and whoever sends it must still go on to kill it.
+func TestSayGoodbyeOutlastsAServerThatStoppedReading(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	returned := make(chan struct{})
+	go func() {
+		sayGoodbye(ctx, deafServer{release: release})
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sayGoodbye waited for a write that never ends")
+	}
+}
+
+type deafServer struct {
+	protocol.Server
+	release <-chan struct{}
+}
+
+func (s deafServer) Shutdown(context.Context) error { <-s.release; return nil }
+func (s deafServer) Exit(context.Context) error     { return nil }

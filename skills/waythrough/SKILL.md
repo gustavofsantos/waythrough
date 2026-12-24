@@ -19,7 +19,17 @@ Waythrough connects to Claude Code with this command:
 claude mcp add --scope user waythrough -- waythrough serve --shared
 ```
 
-`waythrough init` creates the configuration first, if the user has none.
+## Set up or repair the configuration
+
+1. `waythrough help config` describes every field, with an example.
+2. `waythrough init --server gopls` writes a starter file, if there is none.
+3. `waythrough doctor path/to/file.go` starts the server for that file. Each
+   line is `ok`, `warn` or `FAIL`, with the cause: a field name, a missing
+   command, or what the server wrote before it exited. It exits 1 on `FAIL`.
+4. Fix what it names and run it again. It always tests the file as it is now.
+
+Read the `warn` lines too. A server that rejects a setting, or cannot load the
+project's dependencies, still starts, and then its answers are incomplete.
 
 ## Pick the tool by the question
 

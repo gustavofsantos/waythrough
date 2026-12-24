@@ -40,7 +40,9 @@ func newRootCommand() *cobra.Command {
 		Short: "Waythrough manages configured LSP servers for coding agents",
 		Long: "Waythrough answers questions about code from the project's language servers.\n\n" +
 			"Ask from a shell with def and refs, or connect an MCP client to serve. " +
-			"Both can share one background daemon per workspace.",
+			"Both can share one background daemon per workspace.\n\n" +
+			"To set it up: init --server NAME, then doctor FILE, which starts the server for " +
+			"FILE and explains what is wrong. help config describes the file.",
 		Version: version,
 	}
 
@@ -50,6 +52,8 @@ func newRootCommand() *cobra.Command {
 	root.AddCommand(newInitCommand())
 	root.AddCommand(newInstructionsCommand())
 	root.AddCommand(newValidateCommand())
+	root.AddCommand(newDoctorCommand())
+	root.AddCommand(newConfigTopic())
 	root.AddCommand(newServeCommand())
 	root.AddCommand(newStatusCommand())
 	root.AddCommand(newDaemonCommand())
