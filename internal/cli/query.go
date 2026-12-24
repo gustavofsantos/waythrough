@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gustavofsantos/waythrough/internal/daemon"
+	"github.com/gustavofsantos/waythrough/internal/editor"
 	"github.com/gustavofsantos/waythrough/internal/lsp"
 )
 
@@ -34,7 +35,7 @@ const (
 
 // queryOptions are the flags every query command shares.
 type queryOptions struct {
-	json    bool
+	format  outputFormat
 	limit   int
 	timeout time.Duration
 	linger  time.Duration
@@ -57,6 +58,11 @@ func newDefinitionCommand() *cobra.Command {
 	return newLocationsCommand("def", "get_definition", "Find where a symbol is defined")
 }
 
+func newImplementationsCommand() *cobra.Command {
+	return newLocationsCommand("impls", "list_implementations",
+		"List what implements an interface, a protocol, or a multimethod")
+}
+
 func newReferencesCommand() *cobra.Command {
 	return newLocationsCommand("refs", "list_references",
 		"List every use of a symbol, and its declaration")
@@ -77,7 +83,12 @@ func newRestartCommand() *cobra.Command {
 		Example: "  waythrough restart gopls",
 		Args:    cobra.ExactArgs(1),
 	}
+	format := addFormatFlags(cmd)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		chosen, err := format()
+		if err != nil {
+			return err
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), defaultQueryTimeout)
 		defer cancel()
 		workingDirectory, err := os.Getwd()
@@ -93,20 +104,32 @@ func newRestartCommand() *cobra.Command {
 		}
 		options := queryOptions{timeout: defaultQueryTimeout, linger: defaultQueryLinger}
 		call := daemonCall{tool: "restart_server", arguments: map[string]any{"server": args[0]}}
-		var answer struct {
-			Server string `json:"server"`
-			Status string `json:"status"`
-		}
+		var answer restartAnswer
 		if err := callDaemonTool(ctx, root, options, call, &answer); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n",
-			answer.Server, answer.Status); err != nil {
-			return fmt.Errorf("write result: %w", err)
-		}
-		return nil
+		return answer.write(cmd.OutOrStdout(), chosen)
 	}
 	return cmd
+}
+
+type restartAnswer struct {
+	Server string `json:"server"`
+	Status string `json:"status"`
+}
+
+func (a restartAnswer) write(stdout io.Writer, format outputFormat) error {
+	switch format {
+	case formatJSON:
+		return writeJSON(stdout, a)
+	case formatCSV:
+		return writeCSV(stdout, []string{"server", "status"}, [][]string{{a.Server, a.Status}})
+	case formatText:
+	}
+	if _, err := fmt.Fprintf(stdout, "%s: %s\n", a.Server, a.Status); err != nil {
+		return fmt.Errorf("write result: %w", err)
+	}
+	return nil
 }
 
 // newLocationsCommand builds a command that asks tool about one position and
@@ -120,15 +143,17 @@ func newLocationsCommand(name, tool, short string) *cobra.Command {
 			"Give the symbol's name as it appears on that line, or its 1-based column. " +
 			"Each result is one line, FILE:LINE:COLUMN: SOURCE, so a result is also a " +
 			"position to ask about next.\n\n" +
+			"--format json prints {\"locations\": [{\"file\", \"line\", \"column\", " +
+			"\"text\"}], \"total\"}. --format csv prints the header file,line,column,text, " +
+			"then a row for each result. Both use absolute paths.\n\n" +
 			"The first call in a repository starts a background daemon and waits for the " +
 			"index. Later calls reuse it.\n\n" +
 			"Exit status is 0 when the server answered, even with no results, and 1 on error.",
 		Example: "  waythrough " + name + " internal/cli/cli.go:14:Execute\n" +
-			"  waythrough " + name + " internal/cli/cli.go:14:6 --json",
+			"  waythrough " + name + " internal/cli/cli.go:14:6 --format csv",
 	}
 	var options queryOptions
-	cmd.Flags().BoolVar(&options.json, "json", false,
-		"print one JSON object, with absolute paths")
+	format := addFormatFlags(cmd)
 	cmd.Flags().IntVar(&options.limit, "limit", defaultQueryLimit,
 		"most results to print; 0 prints all")
 	cmd.Flags().DurationVar(&options.timeout, "timeout", defaultQueryTimeout,
@@ -139,6 +164,10 @@ func newLocationsCommand(name, tool, short string) *cobra.Command {
 		if len(args) != 1 {
 			return fmt.Errorf("%s takes one position, such as %s main.go:14:Execute; got %d",
 				name, name, len(args))
+		}
+		var err error
+		if options.format, err = format(); err != nil {
+			return err
 		}
 		if err := options.validate(); err != nil {
 			return err
@@ -183,8 +212,12 @@ func runLocations(
 	if err := addSourceText(ctx, locations); err != nil {
 		return err
 	}
-	if options.json {
+	switch options.format {
+	case formatJSON:
 		return writeLocationsJSON(stdout, locations, total)
+	case formatCSV:
+		return writeLocationsCSV(stdout, stderr, locations, total)
+	case formatText:
 	}
 	return writeLocationsText(stdout, stderr, locations, total, workingDirectory)
 }
@@ -214,6 +247,10 @@ type daemonCall struct {
 	tool                string
 	arguments           map[string]any
 	repeatWhileStarting bool
+	// reportsStarting makes a command say on stderr that it is waiting, and
+	// onStarting is how: it is called each time the server is not ready yet.
+	reportsStarting bool
+	onStarting      func(state string)
 }
 
 // callDaemonTool makes one call on root's shared daemon, starting the
@@ -281,7 +318,10 @@ func callUntilReady(
 	tool := call.tool
 	for {
 		result, err := session.CallTool(ctx,
-			&mcp.CallToolParams{Name: tool, Arguments: call.arguments})
+			&mcp.CallToolParams{
+				Meta: mcp.Meta{editor.ReportWaitingMeta: true},
+				Name: tool, Arguments: call.arguments,
+			})
 		if err != nil {
 			return "", fmt.Errorf("call %s: %w", tool, err)
 		}
@@ -297,6 +337,9 @@ func callUntilReady(
 		}
 		if !call.repeatWhileStarting || !strings.Contains(content.Text, lsp.StillStarting) {
 			return "", errors.New(content.Text)
+		}
+		if call.onStarting != nil {
+			call.onStarting(startingText(content.Text))
 		}
 		select {
 		case <-ctx.Done():

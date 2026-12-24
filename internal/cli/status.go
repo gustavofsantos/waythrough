@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,12 +38,18 @@ func newStatusCommand() *cobra.Command {
 		Long: "Show every daemon that serve --shared started for this user: its workspace, " +
 			"its sessions, its health, and for each language server its process, " +
 			"startup time, memory, request latency, failures, and crashes.\n\n" +
-			"Reading the status never counts as a session, so it never keeps a daemon alive.",
+			"Reading the status never counts as a session, so it never keeps a daemon alive.\n\n" +
+			"--format json prints everything. --format csv prints one row for each language " +
+			"server, and names a daemon that did not answer on stderr.",
 		Args: cobra.NoArgs,
 	}
-	jsonOutput := cmd.Flags().Bool("json", false, "print the reports as JSON")
+	format := addFormatFlags(cmd)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		return runStatus(cmd.OutOrStdout(), *jsonOutput)
+		chosen, err := format()
+		if err != nil {
+			return err
+		}
+		return runStatus(cmd.OutOrStdout(), cmd.ErrOrStderr(), chosen)
 	}
 	return cmd
 }
@@ -60,7 +65,7 @@ type daemonStatus struct {
 	staleRemoved bool
 }
 
-func runStatus(stdout io.Writer, jsonOutput bool) error {
+func runStatus(stdout, stderr io.Writer, format outputFormat) error {
 	runtimeDir, err := daemon.RuntimeDir()
 	if err != nil {
 		return err
@@ -73,8 +78,12 @@ func runStatus(stdout io.Writer, jsonOutput bool) error {
 	if err != nil {
 		return err
 	}
-	if jsonOutput {
+	switch format {
+	case formatJSON:
 		return writeStatusJSON(stdout, statuses, omitted)
+	case formatCSV:
+		return writeStatusCSV(stdout, stderr, statuses, omitted)
+	case formatText:
 	}
 	return writeStatusText(stdout, statuses, omitted, time.Now())
 }
@@ -159,12 +168,59 @@ func writeStatusJSON(stdout io.Writer, statuses []daemonStatus, omitted int) err
 			Error:    read.err.Error(),
 		})
 	}
-	encoder := json.NewEncoder(stdout)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(output); err != nil {
-		return fmt.Errorf("write status: %w", err)
+	return writeJSON(stdout, output)
+}
+
+// statusCSVHeader names one row for each language server. The columns that
+// describe its daemon come first and repeat.
+var statusCSVHeader = []string{
+	"daemon_root", "daemon_pid", "daemon_state", "daemon_health",
+	"server", "root", "status", "health", "pid", "startup_ms", "resident_bytes",
+	"open_documents", "requests_total", "requests_failed", "recent_count", "recent_failed",
+	"recent_duration_ms_p50", "recent_duration_ms_p95", "recent_duration_ms_max",
+	"crashes_in_window", "crash_limit", "last_error", "last_failure",
+}
+
+// writeStatusCSV prints the language servers to stdout. A daemon that did
+// not answer has none to list, so it goes to stderr rather than go unsaid.
+func writeStatusCSV(stdout, stderr io.Writer, statuses []daemonStatus, omitted int) error {
+	var rows [][]string
+	for _, read := range statuses {
+		if read.err != nil {
+			continue
+		}
+		for _, server := range read.report.LanguageServers {
+			rows = append(rows, statusCSVRow(read.report, server))
+		}
+	}
+	if err := writeCSV(stdout, statusCSVHeader, rows); err != nil {
+		return err
+	}
+	var notes strings.Builder
+	writeUnreadText(&notes, statuses, omitted)
+	if _, err := io.WriteString(stderr, notes.String()); err != nil {
+		return fmt.Errorf("write status notes: %w", err)
 	}
 	return nil
+}
+
+func statusCSVRow(report status.Report, server lsp.InstanceStats) []string {
+	requests := server.Requests
+	return []string{
+		// ReadStatus refuses a daemon report with no sessions.
+		report.Root, strconv.Itoa(report.PID), string(report.Sessions.State),
+		string(report.Health),
+		server.Name, server.Root, server.Status, string(server.Health),
+		strconv.Itoa(server.PID), strconv.FormatInt(server.StartupMilliseconds, 10),
+		strconv.FormatUint(server.ResidentBytes, 10), strconv.Itoa(server.OpenDocuments),
+		strconv.FormatUint(requests.Total, 10), strconv.FormatUint(requests.Failed, 10),
+		strconv.Itoa(requests.RecentCount), strconv.Itoa(requests.RecentFailed),
+		strconv.FormatInt(requests.RecentDurationMillisecondsP50, 10),
+		strconv.FormatInt(requests.RecentDurationMillisecondsP95, 10),
+		strconv.FormatInt(requests.RecentDurationMillisecondsMax, 10),
+		strconv.Itoa(server.CrashesInWindow), strconv.Itoa(server.CrashLimit),
+		requests.LastError, server.LastFailure,
+	}
 }
 
 func writeStatusText(stdout io.Writer, statuses []daemonStatus, omitted int, now time.Time) error {
@@ -184,33 +240,37 @@ func writeStatusText(stdout io.Writer, statuses []daemonStatus, omitted int, now
 		text.WriteString("No waythrough daemon is running for this user.\n" +
 			"A daemon runs while a `waythrough serve --shared` session needs it.\n")
 	}
-
-	for _, read := range statuses {
-		if read.err == nil {
-			continue
-		}
-		if !errors.Is(read.err, daemon.ErrNotRunning) {
-			fmt.Fprintf(&text, "\nunreachable daemon %s: %s\n  log: %s\n",
-				read.key, printable(read.err.Error()), read.paths.Log)
-			continue
-		}
-		if read.staleRemoved {
-			fmt.Fprintf(&text, "\nremoved the sockets of daemon %s, which was killed "+
-				"without removing them.\n  log: %s\n", read.key, read.paths.Log)
-			continue
-		}
-		fmt.Fprintf(&text, "\ndaemon %s is stopping its language servers.\n  log: %s\n",
-			read.key, read.paths.Log)
-	}
-	if omitted > 0 {
-		fmt.Fprintf(&text, "\n%d more daemons not shown; the limit is %d.\n",
-			omitted, statusDaemonsMax)
-	}
+	writeUnreadText(&text, statuses, omitted)
 
 	if _, err := io.WriteString(stdout, text.String()); err != nil {
 		return fmt.Errorf("write status: %w", err)
 	}
 	return nil
+}
+
+// writeUnreadText describes the daemons that have no report, and why.
+func writeUnreadText(text *strings.Builder, statuses []daemonStatus, omitted int) {
+	for _, read := range statuses {
+		if read.err == nil {
+			continue
+		}
+		if !errors.Is(read.err, daemon.ErrNotRunning) {
+			fmt.Fprintf(text, "\nunreachable daemon %s: %s\n  log: %s\n",
+				read.key, printable(read.err.Error()), read.paths.Log)
+			continue
+		}
+		if read.staleRemoved {
+			fmt.Fprintf(text, "\nremoved the sockets of daemon %s, which was killed "+
+				"without removing them.\n  log: %s\n", read.key, read.paths.Log)
+			continue
+		}
+		fmt.Fprintf(text, "\ndaemon %s is stopping its language servers.\n  log: %s\n",
+			read.key, read.paths.Log)
+	}
+	if omitted > 0 {
+		fmt.Fprintf(text, "\n%d more daemons not shown; the limit is %d.\n",
+			omitted, statusDaemonsMax)
+	}
 }
 
 func writeDaemonText(text *strings.Builder, read daemonStatus, now time.Time) {

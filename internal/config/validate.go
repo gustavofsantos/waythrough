@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -39,6 +40,9 @@ func Validate(cfg Config) error {
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))
 		}
 		if _, err := entry.InitializationOptionsJSON(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", id, err))
+		}
+		if err := validateHints(entry.Hints); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))
 		}
 		if !validReadiness(entry.Readiness) {
@@ -137,6 +141,18 @@ func suggestedExtension(ext string) string {
 		return suffix
 	}
 	return "." + strings.TrimSuffix(ext, ".")
+}
+
+func validateHints(hints []Hint) error {
+	for index, hint := range hints {
+		if hint.Pattern == "" || hint.Message == "" {
+			return fmt.Errorf("hints item %d needs a pattern and a message", index+1)
+		}
+		if _, err := regexp.Compile(hint.Pattern); err != nil {
+			return fmt.Errorf("hints item %d: %w", index+1, err)
+		}
+	}
+	return nil
 }
 
 func entryID(entry LanguageServer, index int) string {

@@ -88,6 +88,7 @@ func New(
 			"it serves. Every other language server keeps running. " +
 			"Every session sharing this server sees the restart too.",
 	}, e.restartServer)
+	addExploreTools(server, e)
 	addStatusTool(server, e)
 
 	return server

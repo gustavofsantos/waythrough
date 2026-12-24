@@ -35,6 +35,9 @@ language_servers:
       GOFLAGS: "-mod=mod"
     initialization_options:      # the server's own settings, in its own format
       buildFlags: ["-tags=integration"]
+    hints:                       # what "waythrough hints" warns about in new code
+      - pattern: '\.MethodByName\('   # a regular expression (Go syntax), per line
+        message: use an interface     # what to write instead
     readiness: progress          # or handshake, for a server that never indexes
 
 When something is wrong:

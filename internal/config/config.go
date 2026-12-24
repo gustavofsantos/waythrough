@@ -78,6 +78,15 @@ type LanguageServer struct {
 	Filetypes             map[string]string `yaml:"filetypes"`
 	Env                   map[string]string `yaml:"env,omitempty"`
 	InitializationOptions map[string]any    `yaml:"initialization_options,omitempty"`
+	Hints                 []Hint            `yaml:"hints,omitempty"`
+}
+
+// Hint is a construct of the language that a language server cannot follow,
+// and what to write instead.
+type Hint struct {
+	// Pattern is a regular expression, matched against one line at a time.
+	Pattern string `yaml:"pattern"`
+	Message string `yaml:"message"`
 }
 
 // InitializationOptionsJSON returns initialization_options as the JSON a
@@ -88,11 +97,46 @@ func (entry LanguageServer) InitializationOptionsJSON() ([]byte, error) {
 	if entry.InitializationOptions == nil {
 		return nil, nil
 	}
+	// encoding/json refuses a numeric key up to Go 1.26 and turns it into a
+	// string from 1.27 on, so the check cannot be left to it.
+	if err := checkTextKeys(entry.InitializationOptions); err != nil {
+		return nil, fmt.Errorf("initialization_options cannot be sent as JSON: %w", err)
+	}
 	data, err := json.Marshal(entry.InitializationOptions)
 	if err != nil {
 		return nil, fmt.Errorf("initialization_options cannot be sent as JSON: %w", err)
 	}
 	return data, nil
+}
+
+// checkTextKeys fails when a mapping inside value has a key that is not
+// text. The recursion is bounded by the nesting of the file, which the YAML
+// parser limits.
+func checkTextKeys(value any) error {
+	switch value := value.(type) {
+	case map[any]any:
+		for key, nested := range value {
+			if _, isText := key.(string); !isText {
+				return fmt.Errorf("the key %v is not text; put it in quotes", key)
+			}
+			if err := checkTextKeys(nested); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for _, nested := range value {
+			if err := checkTextKeys(nested); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, nested := range value {
+			if err := checkTextKeys(nested); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Config is the parsed content of the user configuration file.

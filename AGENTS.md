@@ -37,12 +37,22 @@ These take `file`, `line`, `column` — 1-based, on the symbol itself:
 - Which argument goes here → `signature_help`
 - Direct callers or callees → `get_call_hierarchy`, plus `direction`
   (incoming or outgoing; one level per call)
+- What a change can reach → `analyze_impact`, plus `depth`, `max_symbols`
+  (both optional). Use it before you change code that others depend on,
+  and read the mentions it could not resolve
+- What implements this → `list_implementations`
 - Rename across the project → `rename_symbol`, plus `new_name`
   (returns edits; you apply them)
 
 These do not:
 
+- Symbols by name, in any file → `find_symbol` (`query`, `file`)
+- What a file declares → `list_file_symbols` (`file`)
 - Errors and warnings in a file → `get_diagnostics` (`file`)
+- New code that no tool can follow → `get_hints` (`files`, `since`).
+  Use it after writing code; without arguments it checks what is not
+  committed
+- Block until the servers have started → `wait_until_ready` (`file`)
 - Answers stopped matching the code → `restart_server` (`server`)
 - A call failed or was slow → `get_status` (which servers run, and how
   healthy each one is)

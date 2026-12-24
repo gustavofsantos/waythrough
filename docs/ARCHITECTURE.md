@@ -10,7 +10,7 @@ tools and check a change.
 | Path | Content |
 | --- | --- |
 | `cmd/waythrough/` | The `main` package. It only calls `cli.Execute`. |
-| `internal/cli/` | The `waythrough` command-line interface: the query commands `def` and `refs`, `restart`, `init`, `doctor`, `instructions`, `validate`, `serve`, `status`, and the hidden `daemon` that `serve --shared` starts. |
+| `internal/cli/` | The `waythrough` command-line interface: the query commands `def` and `refs`, `restart`, `init`, `doctor`, `instructions`, `validate`, `serve`, `status`, and the hidden `daemon` that `serve --shared` starts. `output_format.go` holds the `--format` choice that every command with a result shares. |
 | `internal/config/` | The user configuration schema, loader, validator, and init-only language-server presets. |
 | `internal/lsp/` | Process lifecycle for each configured language server, and the LSP client that talks to it. |
 | `internal/lsp/fakelsp/` | A small language server built only for `internal/lsp` tests. |
@@ -40,7 +40,9 @@ tools and check a change.
 4. `internal/cli` builds the MCP server from `internal/editor`. This
    step registers the `get_definition`, `list_references`,
    `rename_symbol`, `signature_help`, `get_call_hierarchy`,
-   `get_diagnostics`, `restart_server`, and `get_status` tools, and the
+   `get_diagnostics`, `restart_server`, `get_status`, `analyze_impact`,
+   `find_symbol`, `list_file_symbols`, `list_implementations`,
+   `get_hints`, and `wait_until_ready` tools, and the
    `ui://waythrough/status` page that goes with `get_status`.
 5. The MCP server serves tool calls until the agent's session ends.
    `internal/editor` routes each call, by the file extension in the
@@ -286,6 +288,46 @@ Two changes keep shared state safe:
 - `internal/editor/recover.go` turns a panic in a handler into an error
   for that request. Without it, one faulty call would end every session
   in the workspace.
+
+## Impact analysis
+
+`Manager.Impact` in `internal/lsp/impact.go` searches breadth first from a
+symbol's definitions. For each level it:
+
+1. searches the text of the checkout once for the names of that level;
+2. opens each file that holds one and that the server has not indexed;
+3. asks for the references of each symbol, and for the definition of each
+   mention in the text that no reference covers. A mention that resolves to
+   the symbol is a use the server's references missed. One that resolves to
+   something else is dropped. One that resolves to nothing is reported;
+4. maps each use to the symbol whose body holds it, which is the next level.
+
+Two shapes need help, because a server gives a name without a body, or a type
+without its methods. Clojure's `defmethod` and `defrecord` are examples. The
+analysis then takes the declaration above the use, or the nearest word that
+implements a method declared elsewhere.
+
+A server can list a call through an interface only under the interface, as
+`gopls` does. The text search finds that call too. When it resolves to a method
+that the affected one implements, it counts as a use.
+
+Every limit that stops part of the work adds a line to `gaps`: 500 affected
+symbols by default and 10,000 at most, 5,000 occurrences of one name, 20,000
+occurrences checked, and 1,000 unresolved mentions, of which 10 for each
+affected symbol. A file that cannot be searched, a server error, and an edit
+made while the analysis runs add one too, so an empty `gaps` means that every
+step finished. One request opens at most 2,000 unindexed files, and fails past
+that.
+
+`Manager.Hints` in `internal/lsp/hints.go` runs the same analysis one level
+deep, for each function declared on a changed line. One that has no user, but a
+mention in a string without spaces or in a data file, is a hidden use. It holds
+no rule about any language: those are the `hints` patterns of the
+configuration. A function whose references are not empty is skipped first. One
+request analyzes at most 500 of the others.
+
+`internal/lsp/symbol_index.go` keeps which files each server process is known
+to have indexed. References, rename, and call hierarchy use the same step 2.
 
 ## Debug logging
 

@@ -330,6 +330,19 @@ internal/cli/cli.go:14:6: func Execute(args []string, stdout, stderr io.Writer) 
 
 - `waythrough def FILE:LINE:SYMBOL` finds the definition.
 - `waythrough refs FILE:LINE:SYMBOL` lists every use, and the declaration.
+- `waythrough impact FILE:LINE:SYMBOL` finds
+  [everything a change can reach](#find-what-a-change-can-reach).
+- `waythrough calls FILE:LINE:SYMBOL` lists what a function calls, and with
+  `--incoming` what calls it.
+- `waythrough impls FILE:LINE:SYMBOL` lists what implements an interface, a
+  protocol, or a multimethod.
+- `waythrough symbols NAME` finds symbols by name, in any file.
+- `waythrough outline FILE` lists what a file declares.
+- `waythrough check FILE` lists a file's errors and warnings.
+- `waythrough hints` finds
+  [new code that no tool can follow](#keep-new-code-easy-to-follow).
+- `waythrough wait [FILE]` blocks until the
+  [language servers are ready](#wait-for-a-large-project).
 - `waythrough restart SERVER` restarts a language server, for example after
   you install one that was missing.
 
@@ -337,9 +350,8 @@ Text search gives the file and the line, and the symbol's name spares
 counting columns. When the name appears more than once on the line, the
 command lists the columns to choose from, and `FILE:LINE:COLUMN` works too.
 Results are sorted. Notes and errors go to stderr. The exit status is 0 when
-the server answered, even with no results, and 1 on an error. `--json`
-prints one object with absolute paths, and `--limit` sets how many results
-to print.
+the server answered, even with no results, and 1 on an error. `--limit` sets
+how many results to print.
 
 The first command in a git checkout starts the same daemon that
 [`serve --shared`](#share-language-servers-across-sessions) uses, and waits
@@ -348,7 +360,128 @@ that daemon. It stops 10 minutes after its last use, which `--linger`
 changes. Each checkout in use has its own daemon and its own language
 servers, so count their memory when you work in many at once.
 
-The other tools are available only through MCP.
+`rename_symbol` and `signature_help` are available only through MCP.
+
+### Find what a change can reach
+
+`impact` follows the users of a symbol, their users, and so on, up to the
+entry points, which nothing else in the project uses:
+
+```console
+$ waythrough impact src/app/money.clj:4:total
+0 total src/app/money.clj:4:7
+1 invoice src/app/billing.clj:4:7 via total at src/app/billing.clj:4:20
+2 api src/app/billing.clj:9:7 [entry] via invoice at src/app/billing.clj:9:16
+2 invoice-test test/app/billing_test.clj:2:10 [entry] [test] via invoice at test/app/billing_test.clj:2:33
+unresolved total src/app/billing.clj:6:47: (defn dyn2 [o] ((resolve (symbol "app.money" "total")) o))
+3 affected symbols, 2 of them entry points and 1 in tests; 1 unresolved mentions to read
+```
+
+It follows every use, not only calls, so a function kept in a table or passed
+as a value counts. It also follows a method through the interface or protocol
+that callers reach it by.
+
+A language server cannot see a use through a string, a configuration file, or
+a dynamic lookup. So `impact` also searches the text of the whole checkout for
+each name, and asks the server what every occurrence means. It lists those the
+server cannot explain as `unresolved`. Each is a comment, or a use that static
+analysis cannot follow, so read them. `--depth` and `--max-symbols` bound the
+work, and a note says what any limit left out.
+
+It cannot prove that a change is safe. A name built from parts at run time,
+and users in another repository, leave no trace in this one.
+
+### Keep new code easy to follow
+
+`impact` can only follow links that the code states. When a model writes all
+of the code, each link that exists only at run time is one it cannot find in
+its next session. `hints` finds such links in new code, and says what to write
+instead:
+
+```console
+$ waythrough hints
+src/app/pay.clj:5:7: hidden_use: no use of nightly can be seen, but its name stands in a string or a data file; if that runs it, refer to it from code, directly or in a table from names to functions (named at jobs.yaml:2:16: night: app.pay/nightly)
+src/app/pay.clj:6:24: pattern: resolves a name known only at run time; resolve a literal 'ns/name, or look the function up in a map
+2 hints in 1 files checked
+```
+
+- `hidden_use` comes from the language server, for any language: nothing uses
+  the function, but a string or a data file holds its name.
+- `pattern` comes from `hints` in the configuration, a list of regular
+  expressions with a message for each. `waythrough init` writes a few for
+  Clojure, Go, and Python. For a file you wrote earlier, add them by hand. Add
+  your project's own there too.
+
+Without arguments, `hints` checks only the lines that are not committed, so
+code that is already there stays as it is. `waythrough hints FILE` checks a
+whole file. To hold a pull request to it, run this in CI, which needs a clone
+deep enough to hold the point where the branch began:
+
+```sh
+waythrough hints --since origin/main --fail
+```
+
+Where the code is as it should be, put `waythrough:allow` in a comment on the
+line. A function that nothing uses and nothing names gives no hint, since it
+can be an entry point. A new line in a data file that names an existing
+function gives none either.
+
+### Wait for a large project
+
+A language server can take minutes to index a large repository. `wait` starts
+the server of each language the project uses, and blocks until every one can
+answer. Where a checkout holds several projects side by side, it starts only
+the outermost, to spare memory, and names the others on stderr:
+
+```console
+$ waythrough wait
+waiting: language server "clojure-lsp" (/work/app) is still starting
+clojure-lsp: ready, root /work/app, started in 1m26s
+```
+
+It exits 1 when a server fails, with the cause, or when `--timeout` passes,
+which is 30 minutes unless you change it. The daemon stays for an hour after
+its last use, so later commands answer at once. In a setup script or a session
+hook, run it in the background to start the index early.
+
+### Projects that a language server leaves unindexed
+
+Some servers index nothing, with no error, when they cannot run a project's
+build tool. `clojure-lsp` without the `clojure` command does this, and then
+finds only uses in files that were opened. Before a question that covers the
+project, Waythrough searches the text for the symbol's name and makes the
+server read each file that holds it. `impact` says how many files that was. A
+number that is not zero means the server's own setup needs attention: install
+the build tool, or set the server's source directories, such as
+`source-paths` in `initialization_options` for `clojure-lsp`.
+
+## Choose an output format
+
+Every command that prints results takes
+`--format`, so that a model or a script gets the structure it reads best:
+
+| Format | Shape | Paths |
+| --- | --- | --- |
+| `text` (default) | One line for each result, the shortest form | Relative to the current directory |
+| `json` | One object on one line, with every field | Absolute |
+| `csv` | A header, then one row for each result | Absolute |
+
+```console
+$ waythrough refs internal/cli/cli.go:14:Execute --format csv
+file,line,column,text
+/work/waythrough/cmd/waythrough/main.go,11,14,"os.Exit(cli.Execute(os.Args[1:], os.Stdout, os.Stderr))"
+/work/waythrough/internal/cli/cli.go,14,6,"func Execute(args []string, stdout, stderr io.Writer) int {"
+```
+
+Set `WAYTHROUGH_FORMAT` to change the default for a whole environment. A
+flag overrides it, and `--json` is short for `--format json`. The help of
+each command lists its fields.
+
+Only the result goes to stdout. Errors, and notes such as "showing 200 of
+950 results", are plain text on stderr in every format. The exit status does
+not depend on the format. `status --format csv` has one row for each
+language server; use `json` for the figures it leaves out. The MCP tools
+always answer in JSON.
 
 ## Set up a cloud or managed environment
 
@@ -542,8 +675,8 @@ Each daemon and each server gets one health word:
 A daemon is as healthy as its least healthy server. The last error of
 each server shows under the table.
 
-`waythrough status --json` prints the same reports as JSON, for a
-script or a dashboard. Read the status as often as you like: it never
+`waythrough status --format json` prints the same reports for a script or
+a dashboard, and `--format csv` prints a row for each language server. Read the status as often as you like: it never
 counts as a session, so it never keeps an idle daemon running. A
 killed daemon leaves its sockets behind. When no daemon holds the
 key's lock, `status` removes those sockets and says so.
@@ -556,6 +689,20 @@ Waythrough exposes these MCP tools to a connected coding agent:
   file position.
 - `list_references` — find every place that uses a symbol, given a
   file position.
+- `analyze_impact` — find
+  [everything a change to a symbol can reach](#find-what-a-change-can-reach),
+  given a file position. Optional `depth` and `max_symbols` bound it.
+- `list_implementations` — find what implements the interface, protocol, or
+  multimethod at a file position.
+- `find_symbol` — find symbols by name, in any file. An optional `file`
+  narrows it to one language and project.
+- `list_file_symbols` — list what a file declares, and the lines each
+  declaration spans.
+- `get_hints` — find [new code that no tool can follow](#keep-new-code-easy-to-follow),
+  and what to write instead. Optional `files` and `since` choose what to check.
+  Without either, it checks the lines that are not committed.
+- `wait_until_ready` — start the language servers the project needs, and
+  return once they can answer. An optional `file` narrows it to one server.
 - `rename_symbol` — build the list of edits that rename a symbol,
   across every file it touches. It does not write the edits to disk.
   Your agent applies them.

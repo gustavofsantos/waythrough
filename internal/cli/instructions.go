@@ -54,12 +54,22 @@ const agentInstructions = instructionsStartMarker + "\n" +
 	"- Which argument goes here → `signature_help`\n" +
 	"- Direct callers or callees → `get_call_hierarchy`, plus `direction`\n" +
 	"  (incoming or outgoing; one level per call)\n" +
+	"- What a change can reach → `analyze_impact`, plus `depth`, `max_symbols`\n" +
+	"  (both optional). Use it before you change code that others depend on,\n" +
+	"  and read the mentions it could not resolve\n" +
+	"- What implements this → `list_implementations`\n" +
 	"- Rename across the project → `rename_symbol`, plus `new_name`\n" +
 	"  (returns edits; you apply them)\n" +
 	"\n" +
 	"These do not:\n" +
 	"\n" +
+	"- Symbols by name, in any file → `find_symbol` (`query`, `file`)\n" +
+	"- What a file declares → `list_file_symbols` (`file`)\n" +
 	"- Errors and warnings in a file → `get_diagnostics` (`file`)\n" +
+	"- New code that no tool can follow → `get_hints` (`files`, `since`).\n" +
+	"  Use it after writing code; without arguments it checks what is not\n" +
+	"  committed\n" +
+	"- Block until the servers have started → `wait_until_ready` (`file`)\n" +
 	"- Answers stopped matching the code → `restart_server` (`server`)\n" +
 	"- A call failed or was slow → `get_status` (which servers run, and how\n" +
 	"  healthy each one is)\n" +

@@ -283,3 +283,23 @@ language_servers:
 			ContainSubstring("initialization_options")))
 	})
 })
+
+var _ = Describe("hints", func() {
+	DescribeTable("are checked before a server starts",
+		func(hint config.Hint, problem string) {
+			err := config.Validate(config.Config{LanguageServers: []config.LanguageServer{{
+				Name: "fake", Command: "fake", Filetypes: map[string]string{".fake": "fake"},
+				Hints: []config.Hint{hint},
+			}}})
+			if problem == "" {
+				Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			Expect(err).To(MatchError(And(
+				ContainSubstring(`entry "fake"`), ContainSubstring(problem))))
+		},
+		Entry("valid", config.Hint{Pattern: `eval\(`, Message: "no"}, ""),
+		Entry("no message", config.Hint{Pattern: "x"}, "hints item 1 needs"),
+		Entry("bad pattern", config.Hint{Pattern: "(", Message: "no"}, "missing closing"),
+	)
+})

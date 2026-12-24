@@ -3,11 +3,11 @@ package cli
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -90,12 +90,21 @@ func writeLocationsJSON(stdout io.Writer, locations []sourceLocation, total int)
 	if output.Locations == nil {
 		output.Locations = []sourceLocation{}
 	}
-	encoder := json.NewEncoder(stdout)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(output); err != nil {
-		return fmt.Errorf("write results: %w", err)
+	return writeJSON(stdout, output)
+}
+
+func writeLocationsCSV(stdout, stderr io.Writer, locations []sourceLocation, total int) error {
+	rows := make([][]string, len(locations))
+	for index, location := range locations {
+		rows[index] = []string{
+			location.File, strconv.Itoa(location.Line), strconv.Itoa(location.Column),
+			location.Text,
+		}
 	}
-	return nil
+	if err := writeCSV(stdout, []string{"file", "line", "column", "text"}, rows); err != nil {
+		return err
+	}
+	return writeLocationsNote(stderr, len(locations), total)
 }
 
 // writeLocationsText prints results alone to stdout. What is missing from
@@ -111,14 +120,18 @@ func writeLocationsText(
 	if _, err := io.WriteString(stdout, text.String()); err != nil {
 		return fmt.Errorf("write results: %w", err)
 	}
+	return writeLocationsNote(stderr, len(locations), total)
+}
 
+// writeLocationsNote says what the printed results leave out.
+func writeLocationsNote(stderr io.Writer, shown, total int) error {
 	note := ""
 	switch {
 	case total == 0:
 		note = "no results\n"
-	case total > len(locations):
+	case total > shown:
 		note = fmt.Sprintf("showing %d of %d results; pass --limit 0 for all\n",
-			len(locations), total)
+			shown, total)
 	}
 	if _, err := io.WriteString(stderr, note); err != nil {
 		return fmt.Errorf("write note: %w", err)
