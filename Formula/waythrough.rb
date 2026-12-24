@@ -5,20 +5,20 @@
 class Waythrough < Formula
   desc "MCP server that connects coding agents to LSP servers"
   homepage "https://github.com/gustavofsantos/waythrough"
-  version "0.1.2"
+  version "0.2.0"
 
   on_macos do
     if Hardware::CPU.intel?
-      url "https://github.com/gustavofsantos/waythrough/releases/download/v0.1.2/waythrough_0.1.2_darwin_amd64.tar.gz"
-      sha256 "f86502256dcb517b30a90bbea35bf11f49e1108443206b77690687707edf1590"
+      url "https://github.com/gustavofsantos/waythrough/releases/download/v0.2.0/waythrough_0.2.0_darwin_amd64.tar.gz"
+      sha256 "37fbdee5af66722a54e55b1397b7791906db4c6faf060f4dfafb5904ffa2d04f"
 
       define_method(:install) do
         bin.install "waythrough"
       end
     end
     if Hardware::CPU.arm?
-      url "https://github.com/gustavofsantos/waythrough/releases/download/v0.1.2/waythrough_0.1.2_darwin_arm64.tar.gz"
-      sha256 "eba9cd4cdc3a47dfb0e8215817984c9b2362c7c825afa04cea5b8cc71e1a46e2"
+      url "https://github.com/gustavofsantos/waythrough/releases/download/v0.2.0/waythrough_0.2.0_darwin_arm64.tar.gz"
+      sha256 "855326eb35ca71bb6e606ada74be562f1bb371a6c0057701d1dbdc2c200c6c38"
 
       define_method(:install) do
         bin.install "waythrough"
@@ -28,15 +28,15 @@ class Waythrough < Formula
 
   on_linux do
     if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
-      url "https://github.com/gustavofsantos/waythrough/releases/download/v0.1.2/waythrough_0.1.2_linux_amd64.tar.gz"
-      sha256 "e772f81f6ff9712c06f88e01ac31b808a2616f008b03df0cfff1e081649ab027"
+      url "https://github.com/gustavofsantos/waythrough/releases/download/v0.2.0/waythrough_0.2.0_linux_amd64.tar.gz"
+      sha256 "a4f72dbeccd50a264da29c70f3a541f4a1390a51ad95360f76619292c53096f2"
       define_method(:install) do
         bin.install "waythrough"
       end
     end
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/gustavofsantos/waythrough/releases/download/v0.1.2/waythrough_0.1.2_linux_arm64.tar.gz"
-      sha256 "0724a2d7e1ccf006b2cc9d2da0a50753b0aa4bf3fc2be4a01ef57fe0e4cc0c92"
+      url "https://github.com/gustavofsantos/waythrough/releases/download/v0.2.0/waythrough_0.2.0_linux_arm64.tar.gz"
+      sha256 "3d260269c70d946105d8d097a3be541c9be3bbb91736cd49d6c2e31a389e3938"
       define_method(:install) do
         bin.install "waythrough"
       end
