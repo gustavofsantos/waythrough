@@ -347,7 +347,7 @@ func (m *Manager) instanceStats(proc *serverProcess, now time.Time) InstanceStat
 	if !proc.readyAt.IsZero() {
 		stats.StartupMilliseconds = proc.readyAt.Sub(proc.attemptStartedAt).Milliseconds()
 	}
-	stats.OpenDocuments = len(proc.openFiles)
+	stats.OpenDocuments = openDocumentCount(proc.openFiles)
 	proc.mu.Unlock()
 
 	stats.Status = status.String()
@@ -407,4 +407,15 @@ func truncateText(text string, limitBytes int) string {
 		cut--
 	}
 	return text[:cut] + "…[truncated]"
+}
+
+// openDocumentCount leaves out documents kept only for their version.
+func openDocumentCount(files map[string]openFile) int {
+	count := 0
+	for _, file := range files {
+		if !file.closed {
+			count++
+		}
+	}
+	return count
 }

@@ -50,6 +50,11 @@ const (
 
 const maxConcurrentCallHierarchyRequests = 4
 
+// StillStarting is the part of an error that says a request gave up waiting
+// for a server that has neither become ready nor failed. An MCP tool error
+// carries only text, so a client that wants to wait longer looks for it.
+const StillStarting = "is still starting"
+
 // Status is a language server's place in its own lifecycle.
 type Status int
 
@@ -826,14 +831,15 @@ func (m *Manager) waitReady(
 			case StatusReady:
 				return nil
 			case StatusFailed:
-				return fmt.Errorf("language server %s failed to start", name)
+				return fmt.Errorf("language server %s failed to start; "+
+					"once its cause is fixed, restart it by name", name)
 			}
 			wake = state.readyCh
 		}
 
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return fmt.Errorf("language server %s is still starting", name)
+			return fmt.Errorf("language server %s %s", name, StillStarting)
 		}
 
 		timer := time.NewTimer(remaining)
@@ -844,7 +850,7 @@ func (m *Manager) waitReady(
 			timer.Stop()
 			return fmt.Errorf("language server %s is shutting down", name)
 		case <-timer.C:
-			return fmt.Errorf("language server %s is still starting", name)
+			return fmt.Errorf("language server %s %s", name, StillStarting)
 		case <-ctx.Done():
 			timer.Stop()
 			return fmt.Errorf("waiting for language server %q: %w", name, ctx.Err())
@@ -1244,6 +1250,9 @@ func (m *Manager) prepare(ctx context.Context, name, file string) (*serverProces
 		return proc, "", fmt.Errorf("language server %q reported ready with no connection", name)
 	}
 
+	if err := proc.syncWorkspace(ctx, path); err != nil {
+		return proc, "", err
+	}
 	if err := proc.syncFile(ctx, path); err != nil {
 		return proc, "", fmt.Errorf("sync %s: %w", path, err)
 	}
@@ -1282,6 +1291,14 @@ func (m *Manager) resolvePath(ctx context.Context, file string) (string, error) 
 			file, m.root)
 	}
 	return filepath.Join(m.root, file), nil
+}
+
+// CheckoutRoot returns the nearest git checkout holding directory. found is
+// false when directory belongs to none.
+//
+// Precondition: directory is absolute.
+func CheckoutRoot(ctx context.Context, directory string) (root string, found bool, err error) {
+	return rootFromMarkers(ctx, directory, checkoutMarkers)
 }
 
 // rootFromMarkers walks from startDirectory to the filesystem root once per
@@ -1893,6 +1910,9 @@ type serverProcess struct {
 	// never delays the replacement. It is a channel rather than a mutex so
 	// that a caller can stop waiting when its context ends.
 	syncSlot chan struct{}
+	// workspaceFiles is what this attempt's server has been told about the
+	// files on disk. See syncWorkspace.
+	workspaceFiles map[string]fileStamp
 }
 
 // serverAttempt identifies one concrete LSP connection. A generation alone
@@ -1925,6 +1945,11 @@ type attemptState struct {
 type openFile struct {
 	content string
 	version int32
+	// resend makes the next sync send the content even if it is the same.
+	resend bool
+	// closed keeps the version of a document the server no longer holds, so
+	// that reopening it never reuses a version.
+	closed bool
 }
 
 func (p *serverProcess) currentServer() protocol.Server {
@@ -2007,16 +2032,23 @@ func (p *serverProcess) attemptIsCurrent(attempt serverAttempt) bool {
 // the last sync. A tool call always reads disk fresh, so a coding agent's
 // unsaved edits are invisible to Waythrough by design.
 func (p *serverProcess) syncFile(ctx context.Context, path string) error {
-	p.mu.Lock()
-	if p.status != StatusReady || p.retiring || p.server == nil {
-		p.mu.Unlock()
-		return fmt.Errorf("language server restarted while syncing %s", path)
+	attempt, err := p.syncAttempt(path)
+	if err != nil {
+		return err
 	}
-	attempt := serverAttempt{
-		generation: p.generation, server: p.server, syncSlot: p.syncSlot,
-	}
-	p.mu.Unlock()
 	return p.syncFileOnAttempt(ctx, path, attempt)
+}
+
+// syncAttempt returns the ready attempt to sync path on.
+func (p *serverProcess) syncAttempt(path string) (serverAttempt, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.status != StatusReady || p.retiring || p.server == nil {
+		return serverAttempt{}, fmt.Errorf("language server restarted while syncing %s", path)
+	}
+	return serverAttempt{
+		generation: p.generation, server: p.server, syncSlot: p.syncSlot,
+	}, nil
 }
 
 // syncFileOnAttempt holds the attempt's sync slot from the file read through
@@ -2031,7 +2063,14 @@ func (p *serverProcess) syncFileOnAttempt(
 		return err
 	}
 	defer func() { <-attempt.syncSlot }()
+	return p.syncFileHoldingSlot(ctx, path, attempt)
+}
 
+// syncFileHoldingSlot is syncFileOnAttempt for a caller that already holds
+// the attempt's sync slot.
+func (p *serverProcess) syncFileHoldingSlot(
+	ctx context.Context, path string, attempt serverAttempt,
+) error {
 	content, err := readSourceFile(ctx, path)
 	if err != nil {
 		return refused(fmt.Errorf("read file: %w", err))
@@ -2050,6 +2089,7 @@ func (p *serverProcess) syncFileOnAttempt(
 		return fmt.Errorf("language server restarted while syncing %s", path)
 	}
 	prev, wasOpen := p.openFiles[path]
+	wasOpen = wasOpen && !prev.closed
 	next, changed := nextOpenFile(prev, wasOpen, text)
 	notesPush := changed && p.receivesPushedDiagnostics()
 	var mark pushSyncMark
@@ -2139,9 +2179,9 @@ func notifyDocument(
 // expects to see published is always the version the notification carries.
 func nextOpenFile(prev openFile, wasOpen bool, text string) (openFile, bool) {
 	if !wasOpen {
-		return openFile{content: text, version: 1}, true
+		return openFile{content: text, version: prev.version + 1}, true
 	}
-	if prev.content == text {
+	if prev.content == text && !prev.resend {
 		return prev, false
 	}
 	return openFile{content: text, version: prev.version + 1}, true
@@ -2275,6 +2315,7 @@ func (p *serverProcess) beginAttempt() (int, bool) {
 	p.openFiles = nil
 	p.pushed = nil
 	p.syncSlot = make(chan struct{}, 1)
+	p.workspaceFiles = nil
 	p.capabilities = protocol.ServerCapabilities{}
 	p.status = StatusStarting
 	p.attemptStartedAt = time.Now()
@@ -2294,6 +2335,12 @@ func (p *serverProcess) beginAttempt() (int, bool) {
 // error, which leaves the Wait below as the one Wait this process gets, and
 // Go allows exactly one.
 func (p *serverProcess) startProcess(ctx context.Context, generation int) error {
+	// Scanned before the server reads anything, so a file that changes
+	// while it indexes is reported to it rather than missed.
+	if err := p.recordWorkspace(ctx, generation); err != nil {
+		return err
+	}
+
 	cmd := exec.CommandContext(ctx, p.entry.Command, p.entry.Args...)
 	cmd.Env = serverEnvironment(os.Environ(), p.entry.Env)
 

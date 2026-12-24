@@ -1,0 +1,151 @@
+package lsp
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"go.lsp.dev/protocol"
+
+	"github.com/gustavofsantos/waythrough/internal/config"
+)
+
+func (s *recordingSyncServer) DidChangeWatchedFiles(
+	_ context.Context, params *protocol.DidChangeWatchedFilesParams,
+) error {
+	for _, event := range params.Changes {
+		s.record(fmt.Sprintf("watched %d %s",
+			event.Type, filepath.Base(filePathFromURI(event.URI))))
+	}
+	return nil
+}
+
+func (s *recordingSyncServer) DidClose(
+	_ context.Context, params *protocol.DidCloseTextDocumentParams,
+) error {
+	s.record("didClose " + filepath.Base(filePathFromURI(params.TextDocument.URI)))
+	return nil
+}
+
+func writeWorkspaceFile(t *testing.T, root, name, content string) string {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// workspaceProcess is a ready server at a project root, which was told
+// about every file already there.
+func workspaceProcess(t *testing.T, root string) (*serverProcess, *recordingSyncServer) {
+	t.Helper()
+	server := &recordingSyncServer{}
+	proc := readyProcessFor(server)
+	proc.root = root
+	proc.entry.RootMarkers = config.RootMarkers{{"project.mod"}}
+	if err := proc.recordWorkspace(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	return proc, server
+}
+
+// The agent edits files no request named. Each must reach the server once,
+// open documents as documents, and files the server does not handle never.
+func TestSyncWorkspaceReportsEveryChangeOnce(t *testing.T) {
+	root := t.TempDir()
+	writeWorkspaceFile(t, root, "project.mod", "one")
+	open := writeWorkspaceFile(t, root, "open.fake", "one")
+	openDeleted := writeWorkspaceFile(t, root, "gone.fake", "one")
+	closed := writeWorkspaceFile(t, root, "closed.fake", "one")
+	proc, server := workspaceProcess(t, root)
+	for _, path := range []string{open, openDeleted} {
+		if err := proc.syncFile(context.Background(), path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server.notifications = nil
+
+	writeWorkspaceFile(t, root, "project.mod", "changed")
+	writeWorkspaceFile(t, root, "open.fake", "changed")
+	writeWorkspaceFile(t, root, "closed.fake", "changed")
+	writeWorkspaceFile(t, root, "sub/new.fake", "new")
+	writeWorkspaceFile(t, root, "notes.txt", "ignored")
+	writeWorkspaceFile(t, root, ".hidden/a.fake", "ignored")
+	writeWorkspaceFile(t, root, "node_modules/a.fake", "ignored")
+	if err := os.Remove(openDeleted); err != nil {
+		t.Fatal(err)
+	}
+
+	// The second call finds nothing new and must send nothing.
+	for range 2 {
+		if err := proc.syncWorkspace(context.Background(), closed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{
+		"watched 2 closed.fake", "watched 3 gone.fake", "watched 2 open.fake",
+		"watched 2 project.mod", "watched 1 new.fake",
+		"didClose gone.fake", "didClose open.fake", "didOpen v2 changed", "didOpen v1 new",
+		// The file in question goes last.
+		"didOpen v1 changed",
+	}
+	if !slices.Equal(server.notifications, want) {
+		t.Fatalf("got notifications\n%q\nwant\n%q", server.notifications, want)
+	}
+}
+
+func TestScanWorkspaceBounds(t *testing.T) {
+	root := t.TempDir()
+	writeWorkspaceFile(t, root, "a.fake", "a")
+
+	proc, _ := workspaceProcess(t, root)
+	files, err := proc.scanWorkspace(context.Background(), 10)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("a root that is no project gave %v, error %v; want no files", files, err)
+	}
+
+	writeWorkspaceFile(t, root, "project.mod", "")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	proc.root = link
+	files, err = proc.scanWorkspace(context.Background(), 3)
+	if _, found := files[filepath.Join(link, "a.fake")]; err != nil || !found {
+		t.Fatalf("a symlinked root gave %v, error %v; want a.fake", files, err)
+	}
+
+	_, err = proc.scanWorkspace(context.Background(), 2)
+	if err == nil || !strings.Contains(err.Error(), "more than 2") {
+		t.Fatalf("error = %v, want the entry limit", err)
+	}
+}
+
+// A branch switch changes too many files to send whole. The server is still
+// told about each one, and the resent file still orders the request after.
+func TestSyncWorkspaceOpensNoFileInALargeChange(t *testing.T) {
+	root := t.TempDir()
+	writeWorkspaceFile(t, root, "project.mod", "")
+	asked := writeWorkspaceFile(t, root, "asked.fake", "asked")
+	proc, server := workspaceProcess(t, root)
+	for index := range maxChangedFilesOpened + 1 {
+		writeWorkspaceFile(t, root, fmt.Sprintf("f%d.fake", index), "new")
+	}
+	if err := proc.syncWorkspace(context.Background(), asked); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := len(server.notifications), maxChangedFilesOpened+2; got != want {
+		t.Fatalf("got %d notifications, want %d", got, want)
+	}
+	if last := server.notifications[len(server.notifications)-1]; last != "didOpen v1 asked" {
+		t.Fatalf("last notification = %q, want the file in question", last)
+	}
+}
