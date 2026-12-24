@@ -18,7 +18,7 @@ const (
 	recentRequestsMax = 64
 	// lastErrorBytesMax bounds the one error message an instance keeps. A
 	// language server chooses the length of its own error replies.
-	lastErrorBytesMax = 256
+	lastErrorBytesMax = 1024
 	// healthSampleMin is how many recent requests the failure share needs
 	// before it may call an instance degraded, so that one failed call out
 	// of one does not.
@@ -91,6 +91,11 @@ type InstanceStats struct {
 	// RestartsRequested counts the exits a restart asked for.
 	RestartsRequested uint64       `json:"restarts_requested"`
 	Requests          RequestStats `json:"requests"`
+	// Messages are the first warnings and errors the current process asked
+	// to show its user, such as a setting it rejects.
+	Messages []string `json:"messages,omitempty"`
+	// LastFailure is why the latest process that ended on its own did so.
+	LastFailure string `json:"last_failure,omitempty"`
 }
 
 // RequestStats describes the tool requests one instance has served. A
@@ -347,7 +352,9 @@ func (m *Manager) instanceStats(proc *serverProcess, now time.Time) InstanceStat
 	if !proc.readyAt.IsZero() {
 		stats.StartupMilliseconds = proc.readyAt.Sub(proc.attemptStartedAt).Milliseconds()
 	}
-	stats.OpenDocuments = len(proc.openFiles)
+	stats.OpenDocuments = openDocumentCount(proc.openFiles)
+	stats.Messages = slices.Clone(proc.messages)
+	stats.LastFailure = proc.lastFailure
 	proc.mu.Unlock()
 
 	stats.Status = status.String()
@@ -407,4 +414,15 @@ func truncateText(text string, limitBytes int) string {
 		cut--
 	}
 	return text[:cut] + "…[truncated]"
+}
+
+// openDocumentCount leaves out documents kept only for their version.
+func openDocumentCount(files map[string]openFile) int {
+	count := 0
+	for _, file := range files {
+		if !file.closed {
+			count++
+		}
+	}
+	return count
 }

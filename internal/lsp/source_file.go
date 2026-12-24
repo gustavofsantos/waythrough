@@ -10,6 +10,12 @@ import (
 
 const maxSyncedFileBytes = 16 << 20
 
+// ReadSourceFile reads path under the limits every synced file has: a
+// regular file of at most 16 MiB.
+func ReadSourceFile(ctx context.Context, path string) ([]byte, error) {
+	return readSourceFile(ctx, path)
+}
+
 func readSourceFile(ctx context.Context, path string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("read source file: %w", err)

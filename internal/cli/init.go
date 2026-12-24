@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,20 +25,31 @@ func newInitCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Create the user waythrough config file",
+		Long: "Create the configuration file from starter language-server entries. " +
+			"Without --server, init asks which ones on stdin.\n\n" +
+			"The file is ~/.waythrough.yaml, or the path in " + configPathVariable + ". " +
+			"An existing file is never overwritten.",
+		Example: "  waythrough init --server gopls,pyright-langserver",
+		Args:    cobra.NoArgs,
 	}
 
+	servers := cmd.Flags().StringSlice("server", nil,
+		"names of the servers to configure, without a prompt: "+
+			strings.Join(presetNames(config.Presets()), ", "))
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		configPath, err := userConfigPath()
 		if err != nil {
 			return err
 		}
-		return runInit(configPath, cmd.InOrStdin(), cmd.OutOrStdout())
+		return runInit(configPath, *servers, cmd.InOrStdin(), cmd.OutOrStdout())
 	}
 
 	return cmd
 }
 
-func runInit(configPath string, input io.Reader, output io.Writer) error {
+// runInit writes the presets servers names, or, when it names none, the ones
+// the user picks at the prompt.
+func runInit(configPath string, servers []string, input io.Reader, output io.Writer) error {
 	if _, err := os.Stat(configPath); err == nil {
 		return fmt.Errorf("config file already exists: %s", configPath)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -45,7 +57,13 @@ func runInit(configPath string, input io.Reader, output io.Writer) error {
 	}
 
 	presets := config.Presets()
-	selectedIndexes, err := selectPresetIndexes(input, output, presets)
+	var selectedIndexes []int
+	var err error
+	if len(servers) > 0 {
+		selectedIndexes, err = presetIndexesNamed(servers, presets)
+	} else {
+		selectedIndexes, err = selectPresetIndexes(input, output, presets)
+	}
 	if err != nil {
 		return err
 	}
@@ -71,6 +89,31 @@ func runInit(configPath string, input io.Reader, output io.Writer) error {
 	return nil
 }
 
+func presetNames(presets []config.LanguageServer) []string {
+	names := make([]string, len(presets))
+	for index, preset := range presets {
+		names[index] = preset.Name
+	}
+	return names
+}
+
+func presetIndexesNamed(servers []string, presets []config.LanguageServer) ([]int, error) {
+	names := presetNames(presets)
+	selected := make([]int, 0, len(servers))
+	for _, server := range servers {
+		index := slices.Index(names, server)
+		if index < 0 {
+			return nil, fmt.Errorf("--server names %q, which is not one of: %s",
+				server, strings.Join(names, ", "))
+		}
+		if slices.Contains(selected, index) {
+			return nil, fmt.Errorf("--server names %q more than once", server)
+		}
+		selected = append(selected, index)
+	}
+	return selected, nil
+}
+
 func selectPresetIndexes(
 	input io.Reader, output io.Writer, presets []config.LanguageServer,
 ) ([]int, error) {
@@ -93,7 +136,9 @@ func selectPresetIndexes(
 		if err := scanner.Err(); err != nil {
 			return nil, fmt.Errorf("read preset selection: %w", err)
 		}
-		return nil, errors.New("read preset selection: no selection")
+		return nil, errors.New(
+			"read preset selection: no selection; without a terminal, " +
+				"name the servers with --server")
 	}
 
 	selected, err := parsePresetSelection(scanner.Text(), len(presets))

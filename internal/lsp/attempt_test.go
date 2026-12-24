@@ -34,10 +34,10 @@ func newAttemptTracker(readiness config.Readiness) *serverProcess {
 // the second one — the state a restart produces, and the only state in
 // which a signal can name an attempt that no longer speaks for the server.
 func retiredAndCurrent(proc *serverProcess) (int, int) {
-	retired, spawning := proc.beginAttempt()
+	retired, spawning := proc.beginAttempt(nil)
 	Expect(spawning).To(BeTrue())
 
-	current, spawning := proc.beginAttempt()
+	current, spawning := proc.beginAttempt(nil)
 	Expect(spawning).To(BeTrue())
 
 	Expect(proc.snapshot().status).To(Equal(StatusStarting))
@@ -79,7 +79,7 @@ func markerExists(path string) bool {
 var _ = Describe("an attempt that races the shutdown of its server", func() {
 	It("retires an accepted call-hierarchy token when shutdown begins", func() {
 		proc := newAttemptTracker(config.ReadinessHandshake)
-		generation, spawning := proc.beginAttempt()
+		generation, spawning := proc.beginAttempt(nil)
 		Expect(spawning).To(BeTrue())
 
 		server := &failingDirectedBatchServer{}
@@ -105,7 +105,7 @@ var _ = Describe("an attempt that races the shutdown of its server", func() {
 
 	It("rejects a hierarchy attempt without its bounded JSON-RPC connection", func() {
 		proc := newAttemptTracker(config.ReadinessHandshake)
-		_, spawning := proc.beginAttempt()
+		_, spawning := proc.beginAttempt(nil)
 		Expect(spawning).To(BeTrue())
 
 		proc.mu.Lock()
@@ -122,12 +122,12 @@ var _ = Describe("an attempt that races the shutdown of its server", func() {
 	It("starts no further attempt once the shutdown has begun", func() {
 		proc := newAttemptTracker(config.ReadinessHandshake)
 
-		_, spawning := proc.beginAttempt()
+		_, spawning := proc.beginAttempt(nil)
 		Expect(spawning).To(BeTrue())
 
 		proc.shutdown(context.Background(), time.Second)
 
-		_, spawning = proc.beginAttempt()
+		_, spawning = proc.beginAttempt(nil)
 		Expect(spawning).To(BeFalse(),
 			"a shutdown has already looked for the last process it must stop")
 	})
@@ -137,7 +137,7 @@ var _ = Describe("an attempt that races the shutdown of its server", func() {
 		proc := newAttemptTracker(config.ReadinessHandshake)
 		proc.entry = tracingServer(marker)
 
-		generation, spawning := proc.beginAttempt()
+		generation, spawning := proc.beginAttempt(nil)
 		Expect(spawning).To(BeTrue())
 
 		// The shutdown runs while this attempt is between its claim to spawn
@@ -176,7 +176,7 @@ var _ = Describe("a request that reaches a server between two of its attempts", 
 	It("blames the restart, rather than reading the server's silence as push mode", func() {
 		proc := newAttemptTracker(config.ReadinessHandshake)
 
-		generation, spawning := proc.beginAttempt()
+		generation, spawning := proc.beginAttempt(nil)
 		Expect(spawning).To(BeTrue())
 
 		proc.mu.Lock()
@@ -192,7 +192,7 @@ var _ = Describe("a request that reaches a server between two of its attempts", 
 
 		// A restart clears what the retired attempt advertised, and the
 		// replacement has not spoken yet.
-		_, spawning = proc.beginAttempt()
+		_, spawning = proc.beginAttempt(nil)
 		Expect(spawning).To(BeTrue())
 
 		_, err = proc.diagnosticsArePulled("fake")

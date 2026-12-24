@@ -36,6 +36,33 @@ var _ = Describe("call hierarchy", func() {
 		})
 	})
 
+	When("a file other than the one asked about has changed", func() {
+		It("tells the server first, since the callers are in other files", func() {
+			root := GinkgoT().TempDir()
+			Expect(os.Mkdir(filepath.Join(root, ".git"), 0o755)).To(Succeed())
+			asked := filepath.Join(root, "asked.fake")
+			other := filepath.Join(root, "other.fake")
+			Expect(os.WriteFile(asked, []byte("asked"), 0o644)).To(Succeed())
+			Expect(os.WriteFile(other, []byte("before"), 0o644)).To(Succeed())
+			syncLog := filepath.Join(GinkgoT().TempDir(), "sync.log")
+			manager := lsp.NewManager(root, []config.LanguageServer{
+				fakeEntry("-call-hierarchy", "-sync-log="+syncLog)})
+			Expect(manager.Start(ctx)).To(Succeed())
+			DeferCleanup(func() { _ = manager.Shutdown(context.Background()) })
+			_, err := manager.CallHierarchy(ctx, "fake", asked, 1, 1, "incoming")
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(os.WriteFile(other, []byte("changed"), 0o644)).To(Succeed())
+			_, err = manager.CallHierarchy(ctx, "fake", asked, 1, 1, "incoming")
+			Expect(err).NotTo(HaveOccurred())
+			var texts []string
+			for _, event := range readSyncLog(syncLog) {
+				texts = append(texts, event.Text)
+			}
+			Expect(texts).To(Equal([]string{"asked", "changed", "asked"}))
+		})
+	})
+
 	When("the prepared function has an incoming caller", func() {
 		It("returns the root, caller, and every call site", func() {
 			manager, file := fakeManager(ctx, "target()",

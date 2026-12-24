@@ -66,6 +66,9 @@ const agentInstructions = instructionsStartMarker + "\n" +
 	"\n" +
 	"Search for a name when you need one; resolve it with these. A file type\n" +
 	"with no configured language server has no answers here.\n" +
+	"\n" +
+	"To set up or repair the configuration, run `waythrough help config`, then\n" +
+	"`waythrough doctor FILE`, which starts the server and explains its errors.\n" +
 	instructionsEndMarker + "\n"
 
 // instructionsFileSizeMax bounds what --write reads into memory. A rules

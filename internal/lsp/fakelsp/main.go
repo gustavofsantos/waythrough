@@ -67,6 +67,8 @@ var (
 	callHierarchyRequiredData = flag.String("call-hierarchy-required-data", "", "raw JSON data that every directed call item must preserve; empty skips the check")
 	callHierarchyDelay        = flag.Duration("call-hierarchy-delay", 0, "delay every directed call response, to test the operation deadline")
 	callHierarchyAsync        = flag.Bool("call-hierarchy-async", false, "handle directed call requests concurrently with lifecycle requests")
+	rejectInitialize          = flag.String("reject-initialize", "", "message to answer initialize with as an error, and then keep running, as a server that dislikes its settings can")
+	exitOnOpen                = flag.Bool("exit-on-open", false, "exit with status 4 on the first didOpen, after a handshake that succeeded")
 	pullDiagnostics           = flag.Bool("pull-diagnostics", false, "advertise diagnosticProvider in the initialize result, the capability a client must see before it may ask for diagnostics")
 	diagnostics               = flag.String("diagnostics", "", "raw JSON result to answer textDocument/diagnostic with, in the same spirit as -signature-help; empty means a full report holding no diagnostics, which is what a clean file gets")
 	publishDiagnostics        = flag.String("publish-diagnostics", "", "raw JSON array of diagnostics to publish with textDocument/publishDiagnostics after every didOpen and didChange, the way a server without pull support reports them; empty means publish nothing, as a server that never looks at the file would")
@@ -162,6 +164,9 @@ func serveRequests() {
 			_ = out.Flush()
 			os.Exit(0)
 		case "textDocument/didOpen", "textDocument/didChange":
+			if *exitOnOpen {
+				os.Exit(4)
+			}
 			openDocs[documentURI(msg.Params)] = true
 			logSyncEvent(msg.Method, msg.Params)
 			schedulePublication(msg.Params)
@@ -198,6 +203,10 @@ var lastInitializeParams json.RawMessage
 func handleInitialize(msg message) {
 	lastInitializeParams = msg.Params
 	logInitialize(msg.Params)
+	if *rejectInitialize != "" {
+		respondError(msg.ID, -32602, *rejectInitialize)
+		return
+	}
 
 	var capabilities []string
 	if *callHierarchyFalse {

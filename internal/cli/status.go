@@ -238,6 +238,9 @@ func writeDaemonText(text *strings.Builder, read daemonStatus, now time.Time) {
 	_ = table.Flush()
 
 	for _, server := range report.LanguageServers {
+		for _, message := range server.Messages {
+			fmt.Fprintf(text, "  %s says: %s\n", printable(server.Name), printable(message))
+		}
 		if server.Requests.LastError == "" {
 			continue
 		}

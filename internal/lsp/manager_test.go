@@ -386,6 +386,27 @@ var _ = Describe("Manager", func() {
 		})
 	})
 
+	Describe("a server's initialization options", func() {
+		It("reach the server as JSON when set, and are left out otherwise", func() {
+			initializeLog := filepath.Join(GinkgoT().TempDir(), "initialize.log")
+			configured := fakeEntry("-initialize-log=" + initializeLog)
+			configured.InitializationOptions = map[string]any{
+				"nested": map[string]any{"flags": []any{"-tags=integration"}},
+			}
+			manager := lsp.NewManager(GinkgoT().TempDir(), []config.LanguageServer{configured})
+			Expect(manager.Start(ctx)).To(Succeed())
+			DeferCleanup(func() { _ = manager.Shutdown(context.Background()) })
+			Expect(manager.WaitReady(ctx, "fake", time.Second)).To(Succeed())
+			Expect(logLines(initializeLog)).To(ConsistOf(ContainSubstring(
+				`"initializationOptions":{"nested":{"flags":["-tags=integration"]}}`)))
+
+			plainLog := filepath.Join(GinkgoT().TempDir(), "initialize.log")
+			fakeManager(ctx, "hello", "-initialize-log="+plainLog)
+			Expect(logLines(plainLog)).To(ConsistOf(
+				Not(ContainSubstring("initializationOptions"))))
+		})
+	})
+
 	Describe("syncing a file's content", func() {
 		var (
 			file    string

@@ -32,10 +32,13 @@ import (
 const defaultProgressDebounce = 250 * time.Millisecond
 
 const (
-	defaultRestartLimit         = 3
-	defaultRestartWindow        = 60 * time.Second
-	defaultShutdownGrace        = 5 * time.Second
-	defaultReadinessTimeout     = 30 * time.Second
+	defaultRestartLimit     = 3
+	defaultRestartWindow    = 60 * time.Second
+	defaultShutdownGrace    = 5 * time.Second
+	defaultReadinessTimeout = 30 * time.Second
+	// goodbyeMax bounds the wait for a server to answer a shutdown request,
+	// before the shutdown grace for its process to exit begins.
+	goodbyeMax                  = 10 * time.Second
 	defaultCallHierarchyTimeout = 30 * time.Second
 	maxCallHierarchyRoots       = 16
 	maxCallHierarchyCalls       = 4096
@@ -49,6 +52,11 @@ const (
 )
 
 const maxConcurrentCallHierarchyRequests = 4
+
+// StillStarting is the part of an error that says a request gave up waiting
+// for a server that has neither become ready nor failed. An MCP tool error
+// carries only text, so a client that wants to wait longer looks for it.
+const StillStarting = "is still starting"
 
 // Status is a language server's place in its own lifecycle.
 type Status int
@@ -587,7 +595,12 @@ func (m *Manager) runServer(ctx context.Context, proc *serverProcess) {
 	var exits []time.Time
 
 	for {
-		generation, spawning := proc.beginAttempt()
+		// Scanned before the server reads anything, so a file that changes
+		// while it indexes is reported to it rather than missed. It comes
+		// before the attempt begins because it can take a while, and an
+		// attempt with no process yet is one a restart cannot stop.
+		files, scanErr := proc.scanBeforeStart(ctx)
+		generation, spawning := proc.beginAttempt(files)
 		if !spawning {
 			return
 		}
@@ -602,21 +615,23 @@ func (m *Manager) runServer(ctx context.Context, proc *serverProcess) {
 		// A start or handshake that fails is why a later tool call reports
 		// the server still starting, so it is recorded here rather than
 		// left for the caller of that tool to guess at.
-		if err := proc.startProcess(ctx, generation); err != nil {
+		if err := proc.startScanned(ctx, generation, scanErr); err != nil {
 			m.logger.Warn("language server failed to start",
 				slog.String("server", proc.entry.Name),
 				slog.Int("attempt", generation),
 				slog.String("error", truncateForLog(err.Error())))
+			proc.recordFailure(generation, err, nil)
 		} else {
-			if err := proc.handshake(ctx, proc.root); err != nil {
+			handshakeErr := proc.handshake(ctx, proc.root)
+			if handshakeErr != nil {
 				m.logger.Warn("language server handshake failed",
 					slog.String("server", proc.entry.Name),
 					slog.Int("attempt", generation),
-					slog.String("error", truncateForLog(err.Error())))
+					slog.String("error", truncateForLog(handshakeErr.Error())))
 			} else {
 				go proc.negotiateReadiness(ctx, m.progressDebounce, generation)
 			}
-			proc.wait()
+			proc.awaitExit(generation, handshakeErr)
 			m.logger.Debug("language server exited",
 				slog.String("server", proc.entry.Name),
 				slog.Int("attempt", generation))
@@ -635,6 +650,7 @@ func (m *Manager) runServer(ctx context.Context, proc *serverProcess) {
 		// budget holding exactly the crashes that came before it.
 		if proc.takeRestartRequest() {
 			proc.counters.recordRequestedRestart()
+			proc.clearFailure()
 			continue
 		}
 
@@ -652,6 +668,7 @@ func (m *Manager) runServer(ctx context.Context, proc *serverProcess) {
 		// the crashes that spent the budget stop counting against it.
 		exits = nil
 		proc.counters.clearCrashes()
+		proc.clearFailure()
 	}
 }
 
@@ -826,14 +843,15 @@ func (m *Manager) waitReady(
 			case StatusReady:
 				return nil
 			case StatusFailed:
-				return fmt.Errorf("language server %s failed to start", name)
+				return fmt.Errorf("language server %s failed to start%s; "+
+					"once its cause is fixed, restart it by name", name, proc.failureSuffix())
 			}
 			wake = state.readyCh
 		}
 
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return fmt.Errorf("language server %s is still starting", name)
+			return fmt.Errorf("language server %s %s%s", name, StillStarting, proc.failureSuffix())
 		}
 
 		timer := time.NewTimer(remaining)
@@ -844,7 +862,7 @@ func (m *Manager) waitReady(
 			timer.Stop()
 			return fmt.Errorf("language server %s is shutting down", name)
 		case <-timer.C:
-			return fmt.Errorf("language server %s is still starting", name)
+			return fmt.Errorf("language server %s %s%s", name, StillStarting, proc.failureSuffix())
 		case <-ctx.Done():
 			timer.Stop()
 			return fmt.Errorf("waiting for language server %q: %w", name, ctx.Err())
@@ -881,7 +899,10 @@ func (m *Manager) Definition(
 ) (_ []Location, err error) {
 	started := time.Now()
 	proc, path, err := m.prepare(ctx, name, file)
-	defer func() { proc.recordRequest(started, err) }()
+	defer func() {
+		proc.endUse(path)
+		proc.recordRequest(started, err)
+	}()
 	if err != nil {
 		return nil, err
 	}
@@ -904,7 +925,10 @@ func (m *Manager) References(
 ) (_ []Location, err error) {
 	started := time.Now()
 	proc, path, err := m.prepare(ctx, name, file)
-	defer func() { proc.recordRequest(started, err) }()
+	defer func() {
+		proc.endUse(path)
+		proc.recordRequest(started, err)
+	}()
 	if err != nil {
 		return nil, err
 	}
@@ -934,7 +958,10 @@ func (m *Manager) Rename(
 ) (_ []Edit, err error) {
 	started := time.Now()
 	proc, path, err := m.prepare(ctx, name, file)
-	defer func() { proc.recordRequest(started, err) }()
+	defer func() {
+		proc.endUse(path)
+		proc.recordRequest(started, err)
+	}()
 	if err != nil {
 		return nil, err
 	}
@@ -958,7 +985,10 @@ func (m *Manager) SignatureHelp(
 ) (_ SignatureHelp, err error) {
 	started := time.Now()
 	proc, path, err := m.prepare(ctx, name, file)
-	defer func() { proc.recordRequest(started, err) }()
+	defer func() {
+		proc.endUse(path)
+		proc.recordRequest(started, err)
+	}()
 	if err != nil {
 		return SignatureHelp{}, err
 	}
@@ -1004,8 +1034,10 @@ func (m *Manager) CallHierarchy(
 	if err != nil {
 		return nil, err
 	}
-	if err := proc.syncFileOnAttempt(ctx, path, attempt); err != nil {
-		return nil, fmt.Errorf("sync call hierarchy file: %w", err)
+	proc.beginUse(path)
+	defer proc.endUse(path)
+	if err := proc.syncForCallHierarchy(ctx, path, attempt); err != nil {
+		return nil, err
 	}
 
 	items, err := attempt.server.PrepareCallHierarchy(ctx, &protocol.CallHierarchyPrepareParams{
@@ -1191,7 +1223,10 @@ func (m *Manager) Diagnostics(
 ) (_ []Diagnostic, err error) {
 	started := time.Now()
 	proc, path, err := m.prepare(ctx, name, file)
-	defer func() { proc.recordRequest(started, err) }()
+	defer func() {
+		proc.endUse(path)
+		proc.recordRequest(started, err)
+	}()
 	if err != nil {
 		return nil, err
 	}
@@ -1224,7 +1259,12 @@ func (m *Manager) Diagnostics(
 // Once it has chosen an instance, it returns that instance even with an
 // error, so the caller can count the failure against the server it reached.
 // The instance is nil only when the request failed before reaching one.
-func (m *Manager) prepare(ctx context.Context, name, file string) (*serverProcess, string, error) {
+//
+// A returned path that is not empty is in use until the caller calls
+// endUse, which it must do once the request is over. See beginUse.
+func (m *Manager) prepare(
+	ctx context.Context, name, file string,
+) (_ *serverProcess, _ string, err error) {
 	path, err := m.resolvePath(ctx, file)
 	if err != nil {
 		return nil, "", err
@@ -1244,6 +1284,15 @@ func (m *Manager) prepare(ctx context.Context, name, file string) (*serverProces
 		return proc, "", fmt.Errorf("language server %q reported ready with no connection", name)
 	}
 
+	proc.beginUse(path)
+	defer func() {
+		if err != nil {
+			proc.endUse(path)
+		}
+	}()
+	if err := proc.syncWorkspace(ctx, path); err != nil {
+		return proc, "", err
+	}
 	if err := proc.syncFile(ctx, path); err != nil {
 		return proc, "", fmt.Errorf("sync %s: %w", path, err)
 	}
@@ -1282,6 +1331,14 @@ func (m *Manager) resolvePath(ctx context.Context, file string) (string, error) 
 			file, m.root)
 	}
 	return filepath.Join(m.root, file), nil
+}
+
+// CheckoutRoot returns the nearest git checkout holding directory. found is
+// false when directory belongs to none.
+//
+// Precondition: directory is absolute.
+func CheckoutRoot(ctx context.Context, directory string) (root string, found bool, err error) {
+	return rootFromMarkers(ctx, directory, checkoutMarkers)
 }
 
 // rootFromMarkers walks from startDirectory to the filesystem root once per
@@ -1866,7 +1923,12 @@ type serverProcess struct {
 	cmd        *exec.Cmd
 	// stderrLog is nil unless debug logging asked for this server's stderr.
 	// It belongs to the attempt that spawned it, and only wait may flush it.
-	stderrLog    *serverLog
+	stderrLog *serverLog
+	// stderrTail and messages explain the current attempt, and lastFailure
+	// the latest one that ended. See recordFailure and messageShown.
+	stderrTail   *stderrTail
+	messages     []string
+	lastFailure  string
 	server       protocol.Server
 	conn         jsonrpc2.Conn
 	capabilities protocol.ServerCapabilities
@@ -1893,6 +1955,12 @@ type serverProcess struct {
 	// never delays the replacement. It is a channel rather than a mutex so
 	// that a caller can stop waiting when its context ends.
 	syncSlot chan struct{}
+	// workspaceFiles is what this attempt's server has been told about the
+	// files on disk. See syncWorkspace.
+	workspaceFiles map[string]fileStamp
+	// inUse counts the requests about each file that are not over yet. See
+	// beginUse.
+	inUse map[string]int
 }
 
 // serverAttempt identifies one concrete LSP connection. A generation alone
@@ -1925,6 +1993,11 @@ type attemptState struct {
 type openFile struct {
 	content string
 	version int32
+	// resend makes the next sync send the content even if it is the same.
+	resend bool
+	// closed keeps the version of a document the server no longer holds, so
+	// that reopening it never reuses a version.
+	closed bool
 }
 
 func (p *serverProcess) currentServer() protocol.Server {
@@ -1949,6 +2022,20 @@ func (p *serverProcess) diagnosticsArePulled(name string) (bool, error) {
 		return false, fmt.Errorf("language server %q restarted while this call was in flight", name)
 	}
 	return !p.receivesPushedDiagnostics(), nil
+}
+
+// syncForCallHierarchy gives attempt the current state of the workspace and
+// then of path. The callers it is about to list are usually in other files.
+func (p *serverProcess) syncForCallHierarchy(
+	ctx context.Context, path string, attempt serverAttempt,
+) error {
+	if err := p.syncWorkspace(ctx, path); err != nil {
+		return err
+	}
+	if err := p.syncFileOnAttempt(ctx, path, attempt); err != nil {
+		return fmt.Errorf("sync call hierarchy file: %w", err)
+	}
+	return nil
 }
 
 // callHierarchyAttempt captures the connection in the same lock hold that
@@ -2007,16 +2094,23 @@ func (p *serverProcess) attemptIsCurrent(attempt serverAttempt) bool {
 // the last sync. A tool call always reads disk fresh, so a coding agent's
 // unsaved edits are invisible to Waythrough by design.
 func (p *serverProcess) syncFile(ctx context.Context, path string) error {
-	p.mu.Lock()
-	if p.status != StatusReady || p.retiring || p.server == nil {
-		p.mu.Unlock()
-		return fmt.Errorf("language server restarted while syncing %s", path)
+	attempt, err := p.syncAttempt(path)
+	if err != nil {
+		return err
 	}
-	attempt := serverAttempt{
-		generation: p.generation, server: p.server, syncSlot: p.syncSlot,
-	}
-	p.mu.Unlock()
 	return p.syncFileOnAttempt(ctx, path, attempt)
+}
+
+// syncAttempt returns the ready attempt to sync path on.
+func (p *serverProcess) syncAttempt(path string) (serverAttempt, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.status != StatusReady || p.retiring || p.server == nil {
+		return serverAttempt{}, fmt.Errorf("language server restarted while syncing %s", path)
+	}
+	return serverAttempt{
+		generation: p.generation, server: p.server, syncSlot: p.syncSlot,
+	}, nil
 }
 
 // syncFileOnAttempt holds the attempt's sync slot from the file read through
@@ -2031,7 +2125,14 @@ func (p *serverProcess) syncFileOnAttempt(
 		return err
 	}
 	defer func() { <-attempt.syncSlot }()
+	return p.syncFileHoldingSlot(ctx, path, attempt)
+}
 
+// syncFileHoldingSlot is syncFileOnAttempt for a caller that already holds
+// the attempt's sync slot.
+func (p *serverProcess) syncFileHoldingSlot(
+	ctx context.Context, path string, attempt serverAttempt,
+) error {
 	content, err := readSourceFile(ctx, path)
 	if err != nil {
 		return refused(fmt.Errorf("read file: %w", err))
@@ -2050,6 +2151,7 @@ func (p *serverProcess) syncFileOnAttempt(
 		return fmt.Errorf("language server restarted while syncing %s", path)
 	}
 	prev, wasOpen := p.openFiles[path]
+	wasOpen = wasOpen && !prev.closed
 	next, changed := nextOpenFile(prev, wasOpen, text)
 	notesPush := changed && p.receivesPushedDiagnostics()
 	var mark pushSyncMark
@@ -2139,9 +2241,9 @@ func notifyDocument(
 // expects to see published is always the version the notification carries.
 func nextOpenFile(prev openFile, wasOpen bool, text string) (openFile, bool) {
 	if !wasOpen {
-		return openFile{content: text, version: 1}, true
+		return openFile{content: text, version: prev.version + 1}, true
 	}
-	if prev.content == text {
+	if prev.content == text && !prev.resend {
 		return prev, false
 	}
 	return openFile{content: text, version: prev.version + 1}, true
@@ -2249,7 +2351,9 @@ func (p *serverProcess) awaitRestart(ctx context.Context) bool {
 // reached Ready or Failed, and always closes the outgoing retiredCh, so
 // every waiter wakes and moves on to this attempt rather than waiting on a
 // channel this server has abandoned.
-func (p *serverProcess) beginAttempt() (int, bool) {
+//
+// files is what the scan before this attempt found on disk.
+func (p *serverProcess) beginAttempt(files map[string]fileStamp) (int, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -2262,10 +2366,19 @@ func (p *serverProcess) beginAttempt() (int, bool) {
 	}
 	close(p.retiredCh)
 
+	// A restart asked for since the last attempt exited is this attempt.
+	// Left queued, it would make the next crash look requested.
+	select {
+	case <-p.restartCh:
+	default:
+	}
+
 	p.generation++
 	p.cmd = nil
 	p.conn = nil
 	p.stderrLog = nil
+	p.stderrTail = &stderrTail{}
+	p.messages = nil
 	p.readyCh = make(chan struct{})
 	p.retiredCh = make(chan struct{})
 	p.exitedCh = make(chan struct{})
@@ -2275,6 +2388,7 @@ func (p *serverProcess) beginAttempt() (int, bool) {
 	p.openFiles = nil
 	p.pushed = nil
 	p.syncSlot = make(chan struct{}, 1)
+	p.workspaceFiles = files
 	p.capabilities = protocol.ServerCapabilities{}
 	p.status = StatusStarting
 	p.attemptStartedAt = time.Now()
@@ -2300,12 +2414,14 @@ func (p *serverProcess) startProcess(ctx context.Context, generation int) error 
 	// A language server explains a bad start on its own stderr, and that is
 	// the one account of it Waythrough can offer. Capturing it costs a
 	// record per line, so only a debug logger opts in; every other run
-	// discards the stream as before.
+	// keeps just the end of the stream, to explain a failure.
 	var stderrLog *serverLog
-	cmd.Stderr = io.Discard
+	tail := &stderrTail{}
+	cmd.Stderr = tail
+	cmd.WaitDelay = stderrDrainMax
 	if p.logger.Enabled(ctx, slog.LevelDebug) {
 		stderrLog = newServerLog(p.logger, p.entry.Name)
-		cmd.Stderr = stderrLog
+		cmd.Stderr = io.MultiWriter(tail, stderrLog)
 	}
 
 	stdin, err := cmd.StdinPipe()
@@ -2329,6 +2445,7 @@ func (p *serverProcess) startProcess(ctx context.Context, generation int) error 
 	if !stopping {
 		p.cmd = cmd
 		p.stderrLog = stderrLog
+		p.stderrTail = tail
 		p.server = server
 		p.conn = conn
 	}
@@ -2378,11 +2495,16 @@ func (p *serverProcess) handshake(ctx context.Context, root string) error {
 	server := p.server
 	p.mu.Unlock()
 
+	initializationOptions, err := p.entry.InitializationOptionsJSON()
+	if err != nil {
+		return err
+	}
 	rootURI := uri.File(root)
 	workDoneProgress := true
 	versionSupport := true
 	result, err := server.Initialize(ctx, &protocol.InitializeParams{
-		RootURI: &rootURI,
+		RootURI:               &rootURI,
+		InitializationOptions: initializationOptions,
 		Capabilities: protocol.ClientCapabilities{
 			Window: &protocol.WindowClientCapabilities{WorkDoneProgress: &workDoneProgress},
 			TextDocument: &protocol.TextDocumentClientCapabilities{
@@ -2479,7 +2601,7 @@ func (p *serverProcess) tokenClosed(generation int, key string) {
 // replacement had indexed anything.
 func (p *serverProcess) markReady(generation int) {
 	p.mu.Lock()
-	stale := generation != p.generation || p.status != StatusStarting
+	stale := generation != p.generation || p.status != StatusStarting || isClosed(p.exitedCh)
 	if !stale {
 		p.status = StatusReady
 		p.readyAt = time.Now()
@@ -2532,16 +2654,16 @@ func (p *serverProcess) snapshot() attemptState {
 
 // wait blocks until the current process attempt exits. Only runServer's
 // loop calls this: exec.Cmd.Wait may only be called once per process.
-func (p *serverProcess) wait() {
+func (p *serverProcess) wait() error {
 	p.mu.Lock()
 	cmd := p.cmd
 	stderrLog := p.stderrLog
 	exited := p.exitedCh
 	p.mu.Unlock()
 	if cmd == nil {
-		return
+		return nil
 	}
-	_ = cmd.Wait()
+	exit := cmd.Wait()
 
 	// Wait returns only once the goroutine copying this process's stderr
 	// has finished, so this flush is the sole remaining writer and the
@@ -2550,6 +2672,10 @@ func (p *serverProcess) wait() {
 		stderrLog.flush()
 	}
 	close(exited)
+	if exit != nil {
+		return fmt.Errorf("%w", exit)
+	}
+	return nil
 }
 
 func (p *serverProcess) shutdownRequested() bool {
@@ -2614,8 +2740,7 @@ func (p *serverProcess) stopAttempt(
 	}
 
 	if server != nil {
-		_ = server.Shutdown(ctx)
-		_ = server.Exit(ctx)
+		sayGoodbye(ctx, server)
 	}
 
 	select {
@@ -2629,4 +2754,25 @@ func (p *serverProcess) stopAttempt(
 		// which is the one writer that closes this channel.
 		<-exited
 	}
+}
+
+// sayGoodbye asks server to shut down and exit, for goodbyeMax at most.
+//
+// The requests run on their own goroutine because writing one ignores its
+// context: a server that stopped reading would hold the caller for ever,
+// and the caller is the one that kills it. That kill closes the pipe, which
+// is what ends a goroutine left behind here.
+func sayGoodbye(ctx context.Context, server protocol.Server) {
+	ctx, cancel := context.WithTimeout(ctx, goodbyeMax)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Shutdown(ctx)
+		_ = server.Exit(ctx)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	cancel()
 }

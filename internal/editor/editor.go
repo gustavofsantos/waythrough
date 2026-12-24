@@ -9,7 +9,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -371,7 +374,9 @@ func (e *editor) serverForFile(file string) (string, error) {
 	ext := filepath.Ext(file)
 	name, ok := e.serverForExt[ext]
 	if !ok {
-		return "", fmt.Errorf("no configured language server for file extension %q", ext)
+		return "", fmt.Errorf(
+			"no configured language server for file extension %q; configured extensions: %s",
+			ext, strings.Join(slices.Sorted(maps.Keys(e.serverForExt)), ", "))
 	}
 	return name, nil
 }
