@@ -337,9 +337,8 @@ Text search gives the file and the line, and the symbol's name spares
 counting columns. When the name appears more than once on the line, the
 command lists the columns to choose from, and `FILE:LINE:COLUMN` works too.
 Results are sorted. Notes and errors go to stderr. The exit status is 0 when
-the server answered, even with no results, and 1 on an error. `--json`
-prints one object with absolute paths, and `--limit` sets how many results
-to print.
+the server answered, even with no results, and 1 on an error. `--limit` sets
+how many results to print.
 
 The first command in a git checkout starts the same daemon that
 [`serve --shared`](#share-language-servers-across-sessions) uses, and waits
@@ -349,6 +348,34 @@ changes. Each checkout in use has its own daemon and its own language
 servers, so count their memory when you work in many at once.
 
 The other tools are available only through MCP.
+
+## Choose an output format
+
+`def`, `refs`, `restart`, `status`, `doctor`, and `validate` take
+`--format`, so that a model or a script gets the structure it reads best:
+
+| Format | Shape | Paths |
+| --- | --- | --- |
+| `text` (default) | One line for each result, the shortest form | Relative to the current directory |
+| `json` | One object on one line, with every field | Absolute |
+| `csv` | A header, then one row for each result | Absolute |
+
+```console
+$ waythrough refs internal/cli/cli.go:14:Execute --format csv
+file,line,column,text
+/work/waythrough/cmd/waythrough/main.go,11,14,"os.Exit(cli.Execute(os.Args[1:], os.Stdout, os.Stderr))"
+/work/waythrough/internal/cli/cli.go,14,6,"func Execute(args []string, stdout, stderr io.Writer) int {"
+```
+
+Set `WAYTHROUGH_FORMAT` to change the default for a whole environment. A
+flag overrides it, and `--json` is short for `--format json`. The help of
+each command lists its fields.
+
+Only the result goes to stdout. Errors, and notes such as "showing 200 of
+950 results", are plain text on stderr in every format. The exit status does
+not depend on the format. `status --format csv` has one row for each
+language server; use `json` for the figures it leaves out. The MCP tools
+always answer in JSON.
 
 ## Set up a cloud or managed environment
 
@@ -542,8 +569,8 @@ Each daemon and each server gets one health word:
 A daemon is as healthy as its least healthy server. The last error of
 each server shows under the table.
 
-`waythrough status --json` prints the same reports as JSON, for a
-script or a dashboard. Read the status as often as you like: it never
+`waythrough status --format json` prints the same reports for a script or
+a dashboard, and `--format csv` prints a row for each language server. Read the status as often as you like: it never
 counts as a session, so it never keeps an idle daemon running. A
 killed daemon leaves its sockets behind. When no daemon holds the
 key's lock, `status` removes those sockets and says so.

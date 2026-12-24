@@ -12,12 +12,28 @@ does. Text search only matches strings. It cannot tell a definition from a
 comment, a method from a field with the same name, or one package's `New`
 from another's.
 
-If the tools are not connected, tell the user and continue with text search.
+If the tools are not connected but you have a shell, ask with the commands
+below, which use the same servers. If `waythrough` is not installed either,
+tell the user and continue with text search.
 Waythrough connects to Claude Code with this command:
 
 ```sh
 claude mcp add --scope user waythrough -- waythrough serve --shared
 ```
+
+## Ask from a shell
+
+```sh
+waythrough def path/to/file.go:14:Name     # where Name, on line 14, is defined
+waythrough refs path/to/file.go:14:Name    # every use, and the declaration
+```
+
+Each result is `FILE:LINE:COLUMN: SOURCE`, which is also a position to ask
+about next. `def`, `refs`, `status`, `doctor`, `restart`, and `validate` take
+`--format text`, `json`, or `csv`. Text is the shortest. Choose `json` or
+`csv` to process the results with another program. `WAYTHROUGH_FORMAT` sets
+the default. Notes and errors are text on stderr, so read stderr as well: it
+says when `--limit` left results out.
 
 ## Set up or repair the configuration
 

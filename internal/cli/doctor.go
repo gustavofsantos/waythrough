@@ -42,12 +42,16 @@ func newDoctorCommand() *cobra.Command {
 			"errors and warnings.\n\n" +
 			"The server is a fresh one, apart from any shared daemon, and is stopped at the " +
 			"end.\n\n" +
-			"Each line is ok, warn, or FAIL. Exit status is 1 when any line is FAIL.",
+			"Each line is ok, warn, or FAIL. Exit status is 1 when any line is FAIL.\n\n" +
+			"--format json prints {\"ok\", \"findings\": [{\"level\", \"subject\", " +
+			"\"message\"}]}, and --format csv the header level,subject,message, then a row " +
+			"for each finding. A level is ok, warn, or fail.",
 		Example: "  waythrough doctor\n  waythrough doctor internal/cli/cli.go",
 		Args:    cobra.MaximumNArgs(1),
 	}
 	timeout := cmd.Flags().Duration("timeout", defaultQueryTimeout,
 		"how long to wait for the server to be ready")
+	format := addFormatFlags(cmd)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if *timeout <= 0 {
 			return fmt.Errorf("--timeout must be more than 0, got %s", *timeout)
@@ -56,82 +60,138 @@ func newDoctorCommand() *cobra.Command {
 		if len(args) == 1 {
 			file = args[0]
 		}
-		return runDoctor(cmd.OutOrStdout(), file, *timeout)
+		chosen, err := format()
+		if err != nil {
+			return err
+		}
+		return runDoctor(cmd.OutOrStdout(), chosen, file, *timeout)
 	}
 	return cmd
 }
 
-// doctorReport writes one line per finding and remembers what failed. A
-// write error is kept, and ends the command as a failure.
+// doctorFinding is the outcome of one check. Subject is what was checked:
+// the configuration, a file, or a server by name.
+type doctorFinding struct {
+	Level   string `json:"level"`
+	Subject string `json:"subject"`
+	Message string `json:"message"`
+}
+
+// doctorReport collects findings and remembers whether one failed. Text is
+// printed as it is found, because a server can take minutes to start; the
+// other formats are one document, printed by finish. A write error is kept,
+// and ends the command as a failure.
 type doctorReport struct {
 	stdout   io.Writer
+	format   outputFormat
+	findings []doctorFinding
 	failed   bool
 	writeErr error
 }
 
-func (r *doctorReport) line(level, format string, arguments ...any) {
+func (r *doctorReport) add(level, subject, format string, arguments ...any) {
+	finding := doctorFinding{
+		Level: level, Subject: subject, Message: fmt.Sprintf(format, arguments...),
+	}
+	r.findings = append(r.findings, finding)
+	if r.format == formatText {
+		if level == "fail" {
+			level = "FAIL"
+		}
+		r.writeText(level, finding.Subject+": "+finding.Message)
+	}
+}
+
+func (r *doctorReport) writeText(label, text string) {
 	// Continuation lines are indented, so that every finding starts a line.
-	text := strings.ReplaceAll(fmt.Sprintf(format, arguments...), "\n", "\n      ")
-	if _, err := fmt.Fprintf(r.stdout, "%-4s  %s\n", level, printableLines(text)); err != nil {
+	text = strings.ReplaceAll(text, "\n", "\n      ")
+	if _, err := fmt.Fprintf(r.stdout, "%-4s  %s\n", label, printableLines(text)); err != nil {
 		r.writeErr = err
 	}
 }
 
-func (r *doctorReport) ok(format string, arguments ...any) {
-	r.line("ok", format, arguments...)
+func (r *doctorReport) ok(subject, format string, arguments ...any) {
+	r.add("ok", subject, format, arguments...)
 }
 
-func (r *doctorReport) warn(format string, arguments ...any) {
-	r.line("warn", format, arguments...)
+func (r *doctorReport) warn(subject, format string, arguments ...any) {
+	r.add("warn", subject, format, arguments...)
 }
 
-func (r *doctorReport) fail(format string, arguments ...any) {
+func (r *doctorReport) fail(subject, format string, arguments ...any) {
 	r.failed = true
-	r.line("FAIL", format, arguments...)
+	r.add("fail", subject, format, arguments...)
 }
 
-func (r *doctorReport) result() error {
-	if r.writeErr != nil {
+// finish prints the formats that are one document, and returns the error
+// the command ends with. checkErr is what stopped the checks, if anything
+// did: the findings before it are printed all the same.
+func (r *doctorReport) finish(checkErr error) error {
+	switch r.format {
+	case formatJSON:
+		r.writeErr = writeJSON(r.stdout, struct {
+			OK       bool            `json:"ok"`
+			Findings []doctorFinding `json:"findings"`
+		}{OK: !r.failed && checkErr == nil, Findings: r.findings})
+	case formatCSV:
+		rows := make([][]string, len(r.findings))
+		for index, finding := range r.findings {
+			rows[index] = []string{finding.Level, finding.Subject, finding.Message}
+		}
+		r.writeErr = writeCSV(r.stdout, []string{"level", "subject", "message"}, rows)
+	case formatText:
+	}
+	switch {
+	case checkErr != nil:
+		return checkErr
+	case r.writeErr != nil:
 		return fmt.Errorf("write report: %w", r.writeErr)
-	}
-	if r.failed {
+	case r.failed:
 		return errDoctorFailed
+	default:
+		return nil
 	}
-	return nil
 }
 
-func runDoctor(stdout io.Writer, file string, timeout time.Duration) error {
-	report := &doctorReport{stdout: stdout}
+func runDoctor(stdout io.Writer, format outputFormat, file string, timeout time.Duration) error {
+	report := &doctorReport{stdout: stdout, format: format, findings: []doctorFinding{}}
+	return report.finish(diagnose(report, file, timeout))
+}
+
+// diagnose runs the checks, and returns an error only when it cannot run one.
+func diagnose(report *doctorReport, file string, timeout time.Duration) error {
 	cfg, path, err := loadUserConfig()
 	if err == nil {
 		err = config.Validate(cfg)
 	}
 	if err != nil {
-		report.fail("config: %s", err)
-		return report.result()
+		report.fail("config", "%s", err)
+		return nil
 	}
-	report.ok("config: %s", path)
+	report.ok("config", "%s", path)
 
 	if file == "" {
 		for _, entry := range cfg.LanguageServers {
 			checkCommand(report, entry)
 		}
-		report.ok("next: waythrough doctor FILE starts the server for FILE")
-		return report.result()
+		if report.format == formatText {
+			report.writeText("next", "waythrough doctor FILE starts the server for FILE")
+		}
+		return nil
 	}
 
 	entry, found := entryForFile(cfg, file)
 	if !found {
-		report.fail("%s: no language server for extension %q; configured extensions: %s",
-			file, filepath.Ext(file), strings.Join(configuredExtensions(cfg), ", "))
-		return report.result()
+		report.fail(file, "no language server for extension %q; configured extensions: %s",
+			filepath.Ext(file), strings.Join(configuredExtensions(cfg), ", "))
+		return nil
 	}
 	if checkCommand(report, entry) {
 		if err := probeServer(report, entry, file, timeout); err != nil {
 			return err
 		}
 	}
-	return report.result()
+	return nil
 }
 
 func entryForFile(cfg config.Config, file string) (config.LanguageServer, bool) {
@@ -155,10 +215,10 @@ func configuredExtensions(cfg config.Config) []string {
 func checkCommand(report *doctorReport, entry config.LanguageServer) bool {
 	path, err := exec.LookPath(entry.Command)
 	if err != nil {
-		report.fail("%s: command not found: %s\nPATH is %s", entry.Name, err, os.Getenv("PATH"))
+		report.fail(entry.Name, "command not found: %s\nPATH is %s", err, os.Getenv("PATH"))
 		return false
 	}
-	report.ok("%s: command %s", entry.Name, path)
+	report.ok(entry.Name, "command %s", path)
 	return true
 }
 
@@ -197,7 +257,7 @@ func probeServer(
 
 	server, err := manager.Probe(ctx, entry.Name, file)
 	if err != nil {
-		report.fail("%s: %s", entry.Name, err)
+		report.fail(entry.Name, "%s", err)
 	} else {
 		select {
 		case <-time.After(doctorSettle):
@@ -207,18 +267,18 @@ func probeServer(
 		server, err = manager.Probe(ctx, entry.Name, file)
 		switch {
 		case err != nil:
-			report.fail("%s: stopped answering: %s", entry.Name, err)
+			report.fail(entry.Name, "stopped answering: %s", err)
 		case server.CrashesTotal > 0:
-			report.fail("%s: crashed %d times, and was restarted: %s",
-				entry.Name, server.CrashesTotal, server.LastFailure)
+			report.fail(entry.Name, "crashed %d times, and was restarted: %s",
+				server.CrashesTotal, server.LastFailure)
 		default:
-			report.ok("%s: ready in %s, root %s", entry.Name,
+			report.ok(entry.Name, "ready in %s, root %s",
 				formatDuration(time.Duration(server.StartupMilliseconds)*time.Millisecond),
 				server.Root)
 		}
 	}
 	for _, message := range server.Messages {
-		report.warn("%s says: %s", entry.Name, message)
+		report.warn(entry.Name, "the server says: %s", message)
 	}
 	return nil
 }

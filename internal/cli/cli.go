@@ -42,7 +42,9 @@ func newRootCommand() *cobra.Command {
 			"Ask from a shell with def and refs, or connect an MCP client to serve. " +
 			"Both can share one background daemon per workspace.\n\n" +
 			"To set it up: init --server NAME, then doctor FILE, which starts the server for " +
-			"FILE and explains what is wrong. help config describes the file.",
+			"FILE and explains what is wrong. help config describes the file.\n\n" +
+			"Commands that print a result take --format text, json, or csv. " + formatVariable +
+			" sets the default. Notes and errors are always text, on stderr.",
 		Version: version,
 	}
 

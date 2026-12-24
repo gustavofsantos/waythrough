@@ -45,6 +45,19 @@ func TestWriteLocationsTextKeepsNotesOffStdout(t *testing.T) {
 	if stdout.String() != "{\"locations\":[],\"total\":0}\n" {
 		t.Fatalf("empty JSON = %q", stdout.String())
 	}
+
+	stdout.Reset()
+	stderr.Reset()
+	locations[0].Text = `say "a, b"`
+	if err := writeLocationsCSV(&stdout, &stderr, locations, 7); err != nil {
+		t.Fatal(err)
+	}
+	if want := "file,line,column,text\n/w/a.x,1,2,\"say \"\"a, b\"\"\"\n"; stdout.String() != want {
+		t.Fatalf("CSV = %q, want %q", stdout.String(), want)
+	}
+	if !strings.Contains(stderr.String(), "1 of 7") {
+		t.Fatalf("stderr = %q, want the omitted results counted", stderr.String())
+	}
 }
 
 func TestAddSourceTextLeavesAnUnreadableFileBare(t *testing.T) {
